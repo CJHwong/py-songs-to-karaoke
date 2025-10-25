@@ -64,8 +64,27 @@ def main() -> int:
         action="store_true",
         help="Skip transcription step",
     )
+    parser.add_argument(
+        "--pitch",
+        dest="pitch_shift",
+        type=int,
+        default=0,
+        help="Initial pitch shift in semitones (positive = higher, negative = lower, range: -12 to +12)",
+    )
+    parser.add_argument(
+        "--no-preload-pitches",
+        dest="preload_pitches",
+        action="store_false",
+        default=True,
+        help="Disable pre-generation of common pitch shifts (saves startup time but makes pitch changes slower)",
+    )
 
     args = parser.parse_args()
+
+    # Validate pitch shift range
+    if args.pitch_shift < -12 or args.pitch_shift > 12:
+        print("Error: Pitch shift must be between -12 and +12 semitones")
+        return 1
 
     # Check if input file exists
     if not os.path.exists(args.input_file):
@@ -161,7 +180,7 @@ def main() -> int:
                 return 1
 
     # Start karaoke player
-    player = KaraokePlayer()
+    player = KaraokePlayer(pitch_shift=args.pitch_shift, preload_pitches=args.preload_pitches)
     player.load_audio(instrumental_path, vocals_path)
     player.load_transcription(transcription)
     player.play()
