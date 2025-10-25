@@ -1,0 +1,226 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Project Overview
+
+Songs to Karaoke is a Python tool that creates karaoke versions of songs with time-synchronized lyrics. It uses AI models for vocal separation (vocal-remover) and speech recognition (whisper.cpp) to automatically generate karaoke tracks with synchronized lyrics.
+
+## Core Architecture
+
+The project follows a pipeline architecture with three main processing stages:
+
+1. **Audio Processing** (`src/audio.py`): Handles audio conversion and vocal separation
+   - Converts input files to high-quality WAV (44.1kHz, 24-bit PCM stereo)
+   - Separates vocals from instrumentals using external vocal-remover tool
+   - Falls back to standard quality (16kHz) if high-quality conversion fails
+
+2. **Transcription** (`src/transcription.py`): Manages lyrics transcription with timing
+   - Interfaces with whisper.cpp via `scripts/whisper.sh` shell script
+   - Uses language-specific prompts and max-length settings (16 chars for Chinese, 60 for English)
+   - Parses SRT subtitle output into structured JSON with start/end timestamps
+   - The `Transcription` class provides segment retrieval with context (before/after segments)
+
+3. **Karaoke Player** (`src/player.py`): Real-time synchronized playback
+   - Built on pygame for audio mixing and UI rendering
+   - Manages separate channels for instrumental and vocals tracks
+   - Displays scrolling lyrics with the active segment highlighted
+   - Handles CJK (Chinese, Japanese, Korean) font rendering across platforms
+
+## External Dependencies
+
+This project requires two external tools that are not managed by pip/uv:
+
+- **whisper.cpp**: Speech recognition engine. Path configured via `WHISPER_CPP_PATH` env var
+- **vocal-remover**: AI-based vocal separation. Path configured via `VOCAL_REMOVER_PATH` env var
+
+Both paths are loaded from `.env` file by `src/utils.py:get_env_path()`. The project will fail gracefully if these paths are not set or invalid.
+
+## Development Commands
+
+### Environment Setup
+
+```bash
+# Install dependencies (includes dev dependencies)
+uv sync
+
+# Set up pre-commit hooks (ruff linting + formatting)
+pre-commit install
+
+# Configure external tools
+cp .env.example .env
+# Edit .env to set WHISPER_CPP_PATH and VOCAL_REMOVER_PATH
+```
+
+### Testing
+
+```bash
+# Run all tests
+pytest
+
+# Run tests with coverage report
+pytest --cov=src
+
+# Run specific test file
+pytest tests/test_transcription.py
+
+# Run specific test function
+pytest tests/test_audio.py::test_convert_to_wav
+```
+
+### Linting and Formatting
+
+```bash
+# Run ruff linter with auto-fix
+ruff check --fix
+
+# Run ruff formatter
+ruff format
+
+# Check linting without fixing
+ruff check
+```
+
+### Running the Application
+
+```bash
+# Basic usage (processes audio, separates vocals, transcribes, then plays)
+uv run main.py path/to/song.mp3
+
+# With Chinese language support
+uv run main.py song.mp3 --language zh
+
+# With pitch shift for different vocal range (e.g., +3 semitones for male→female)
+uv run main.py song.mp3 --pitch 3
+
+# Skip vocal separation (use original audio)
+uv run main.py song.mp3 --skip-separation
+
+# Skip transcription (load existing transcription file)
+uv run main.py song.mp3 --skip-transcription
+
+# Custom output directory
+uv run main.py song.mp3 --output ./my-karaoke-output
+```
+
+## Key Implementation Details
+
+### Audio Processing Pipeline (main.py:24-177)
+
+The main flow checks for existing output files to avoid redundant processing:
+- If instrumental, vocals, and transcription files all exist, it loads them directly
+- Otherwise, it runs the full pipeline: convert → separate → transcribe → play
+- Temporary WAV files are stored in a temp directory, cleaned up on exit
+- Final output (Instruments.wav, Vocals.wav, transcription.json) goes to project directory
+
+### Transcription State Management
+
+The `Transcription` class uses segment-based time indexing:
+- `get_text_at_time(time)` returns the active text for a given timestamp
+- `get_segments_around_time(time, before=2, after=2)` provides context segments for scrolling display
+- Segments include `start`, `end`, `text`, `active` (boolean), and `index` (position)
+
+### Whisper Shell Script Integration (scripts/whisper.sh)
+
+The shell script acts as a wrapper around whisper.cpp:
+- Accepts multiple input files and concatenates them if needed
+- Supports HTTP/HTTPS URL downloads
+- Enables optional audio chunking at silences for better transcription accuracy
+- Exports `WHISPER_CPP_PATH` environment variable before invoking whisper.cpp
+
+### Player Controls (src/player.py)
+
+During playback, the player supports:
+- SPACE: Play/Pause
+- V: Toggle vocals on/off
+- UP/DOWN arrows: Increase/decrease pitch by 1 semitone (range: -12 to +12)
+- ESC: Quit
+- Full screen mode with centered active lyrics
+
+### Pitch Shifting (src/player.py)
+
+The player includes real-time pitch shifting capabilities with intelligent pre-generation:
+
+**Core Technology:**
+- Uses `pyrubberband` (Rubber Band audio library) for fast, high-quality pitch shifting
+- Much faster than librosa (~10-20x speedup) for processing full-length songs
+- Supports both mono and stereo audio processing
+- Depends on `rubberband-cli` being installed on the system (installed automatically with pyrubberband)
+
+**Pre-Generation System:**
+- By default, common pitch shifts (-3 to +3 semitones) are pre-generated during audio loading
+- Uses `ProcessPoolExecutor` for parallel processing across all CPU cores
+- Pre-generation function at module level (`_pitch_shift_worker`) for multiprocessing compatibility
+- Progress displayed during pre-generation with completion count
+- Pre-generation can be disabled with `--no-preload-pitches` CLI flag
+
+**Persistent Cache:**
+- Pitch-shifted files are stored in `{song_directory}/{song_name}_pitch_cache/`
+- Cache persists across sessions - only generates missing variations
+- On subsequent runs, cached files load instantly (no regeneration needed)
+- Cache includes both instrumental and vocal tracks for each pitch shift
+- Example: `my-song/my-song_pitch_cache/my-song_Instruments_pitch_+3.wav`
+
+**Runtime Behavior:**
+- Changes can be made during playback; playback will restart from the beginning after processing
+  - Note: pygame mixer doesn't support resuming from a specific position after changing audio
+- Cached pitches (both pre-generated and previously used) switch **instantly**
+- Non-cached pitches take 1-2 seconds to process on first use, then cached for future use
+- Both instrumental and vocal tracks are pitch-shifted together
+- UI displays current pitch shift with color coding (green for positive, yellow for negative)
+- Cache files remain on disk for future sessions (not deleted on exit)
+
+**Performance:**
+- Pre-generation on 8-core CPU: ~5-7 seconds for 6 pitch variations (2 tracks × 6 pitches each)
+- Sequential processing would take ~1-2 minutes, so parallelization provides ~10x speedup
+- Switching between cached pitches: < 1 second (instant)
+- Subsequent sessions: instant loading from cache (no regeneration)
+
+### Font Handling for CJK Characters
+
+The player automatically selects appropriate fonts based on platform:
+- macOS: Hiragino Sans GB, PingFang SC, STHeiti, AppleGothic, Osaka
+- Windows: Microsoft JhengHei, Microsoft YaHei, Yu Gothic UI, Meiryo, Malgun Gothic
+- Linux: Noto Sans CJK variants, WenQuanYi Zen Hei
+
+Falls back to pygame default font if none of these are available.
+
+## Testing Strategy
+
+Tests use pytest with unittest.mock for external dependencies:
+- `test_audio.py`: Mocks ffmpeg and subprocess calls to vocal-remover
+- `test_transcription.py`: Mocks whisper.sh subprocess and SRT file I/O
+- `test_utils.py`: Tests utility functions with temporary directories
+
+When adding new features, mock external processes (ffmpeg, vocal-remover, whisper.cpp) to avoid requiring these tools in CI/test environments.
+
+## Common Patterns
+
+### Error Handling
+
+Functions return `None`, `False`, or empty tuples on failure and print descriptive error messages to stdout. The main script checks return values and exits with code 1 on critical failures.
+
+### Path Handling
+
+All paths use `os.path` for cross-platform compatibility. User home directory expansion (`~`) is handled by `utils.get_env_path()`.
+
+### File Existence Checks
+
+The codebase frequently checks if output files already exist before regenerating them, allowing users to resume processing or skip expensive steps like transcription.
+
+## Ruff Configuration
+
+The project uses ruff for linting and formatting with these key settings (pyproject.toml:38-59):
+- Line length: 120 characters
+- Target: Python 3.8+
+- Enabled rules: Pyflakes (F), pycodestyle (E), isort (I), pep8-naming (N), pyupgrade (UP), flake8-bugbear (B), flake8-comprehensions (C4)
+- Double quotes for strings, 4-space indentation
+
+## Pre-commit Hooks
+
+The project uses pre-commit with:
+- Standard hooks: trailing-whitespace, end-of-file-fixer, check-yaml, check-toml, debug-statements, detect-private-key
+- Ruff linter with auto-fix
+- Ruff formatter
+
+Hooks run automatically on `git commit`. To run manually: `pre-commit run --all-files`

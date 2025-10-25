@@ -17,6 +17,7 @@ Songs to Karaoke is a tool that can:
 - **Vocal Separation**: Split songs into instrumental and vocal tracks
 - **Lyric Transcription**: Automatically generate time-synced lyrics from vocals
 - **Karaoke Player**: Interactive player with lyrics display
+- **Pitch Control**: Real-time pitch shifting to match your vocal range (±12 semitones)
 - **Language Support**: Works with both English and Chinese lyrics
 - **CJK Support**: Special handling for Asian character rendering
 
@@ -26,6 +27,7 @@ Songs to Karaoke is a tool that can:
 - FFmpeg
 - [whisper.cpp](https://github.com/ggerganov/whisper.cpp) - for speech recognition
 - [vocal-remover](https://github.com/tsurumeso/vocal-remover) - for separating vocals and instrumentals
+- [Rubber Band Library](https://breakfastquay.com/rubberband/) - for pitch shifting (installed automatically with pyrubberband)
 
 ## Installation
 
@@ -93,8 +95,33 @@ Available options:
 - `--whisper-model PATH`: Path to whisper model (default: models/ggml-large-v3-turbo.bin)
 - `--language {en,zh}`: Language code for transcription (en=English, zh=Chinese)
 - `--output DIR`: Output directory for generated files
+- `--pitch N`: Initial pitch shift in semitones (range: -12 to +12, positive = higher, negative = lower)
+- `--no-preload-pitches`: Disable pre-generation of common pitch shifts (faster startup, slower pitch switching)
 - `--skip-separation`: Skip vocal separation step
 - `--skip-transcription`: Skip transcription step
+
+### Pitch Control
+
+The karaoke player includes pitch shifting to help you sing along in your vocal range:
+
+- Use `--pitch N` to start with a specific pitch shift (e.g., `--pitch 3` for 3 semitones higher)
+- **Intelligent Pre-Generation**: By default, common pitch shifts (-5 to +5 semitones) are pre-generated in parallel during startup
+  - Uses all available CPU cores for fast parallel processing
+  - Makes pitch switching **instant** during playback (no waiting!)
+  - Takes ~5-15 seconds on startup (depending on CPU cores)
+  - Disable with `--no-preload-pitches` if you want faster startup
+- During playback, use the **UP/DOWN arrow keys** to adjust pitch
+  - Note: Changing pitch during playback will restart the song from the beginning
+  - Pre-generated pitches switch instantly; others take 1-2 seconds to process
+- Typical adjustments:
+  - Male → Female voice range: +3 to +5 semitones (all pre-generated)
+  - Female → Male voice range: -3 to -5 semitones (all pre-generated)
+- Range is limited to ±12 semitones (one octave each direction)
+- Current pitch is displayed in the player UI with color coding:
+  - Green: Higher pitch (positive)
+  - Yellow: Lower pitch (negative)
+  - White: Original pitch (0)
+- Uses Rubber Band library for high-quality, fast pitch shifting
 
 ## How It Works
 
@@ -112,6 +139,16 @@ Available options:
    - Lyrics are displayed in sync with the music timing
    - The current lyric is highlighted and centered
    - Users can toggle vocal track on/off as needed
+   - Real-time pitch shifting adjusts both instrumental and vocal tracks to match your vocal range
+
+### Player Controls
+
+During playback, you can use the following keyboard controls:
+
+- **SPACE**: Pause/Resume playback
+- **V**: Toggle vocals on/off
+- **UP/DOWN arrows**: Increase/decrease pitch by 1 semitone
+- **ESC**: Quit the player
 
 ## Project Structure
 
