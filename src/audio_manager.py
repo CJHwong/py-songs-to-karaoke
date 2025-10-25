@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Audio manager for handling playback with pitch shifting support."""
+"""Audio manager for handling playback with pitch shifting and seeking support."""
 
 import os
-import time
+import threading
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from typing import Optional
 
-import pygame.mixer
+import numpy as np
 import pyrubberband as pyrb
+import sounddevice as sd
 import soundfile as sf
 
 
@@ -38,7 +39,7 @@ def _pitch_shift_worker(args: tuple) -> tuple:
 
 
 class AudioManager:
-    """Manages audio playback with pitch shifting and volume control."""
+    """Manages audio playback with pitch shifting, seeking, and volume control."""
 
     def __init__(self, pitch_shift: int = 0, preload_pitches: bool = True):
         """Initialize the audio manager.
@@ -47,27 +48,24 @@ class AudioManager:
             pitch_shift: Initial pitch shift in semitones
             preload_pitches: Whether to pre-generate common pitch shifts
         """
-        # Initialize pygame mixer
-        pygame.mixer.init()
-        pygame.mixer.set_num_channels(8)
-        self.mixer_initialized = True
-
-        # Audio state
+        # Audio data
+        self.instrumental_data: Optional[np.ndarray] = None
+        self.vocals_data: Optional[np.ndarray] = None
+        self.sample_rate: int = 44100
         self.instrumental_path: Optional[str] = None
         self.vocals_path: Optional[str] = None
-        self.instrumental_sound: Optional[pygame.mixer.Sound] = None
-        self.vocals_sound: Optional[pygame.mixer.Sound] = None
-        self.instrumental_channel: Optional[pygame.mixer.Channel] = None
-        self.vocals_channel: Optional[pygame.mixer.Channel] = None
 
         # Playback state
         self.playing = False
         self.vocals_enabled = False
-        self.current_position = 0.0
-        self.total_duration = 0.0
-        self.start_time = 0.0
-        self.pause_time = 0.0
-        self.accumulated_pause_time = 0.0
+        self.current_frame = 0
+        self.total_frames = 0
+        self.stream: Optional[sd.OutputStream] = None
+        self.stream_lock = threading.Lock()
+
+        # Volume control
+        self.instrumental_volume = 1.0
+        self.vocals_volume = 1.0
 
         # Pitch control
         self.pitch_shift = pitch_shift
@@ -166,6 +164,44 @@ class AudioManager:
             print(f"Error applying pitch shift: {e}")
             return None
 
+    def _audio_callback(self, outdata, frames, time_info, status):
+        """Callback function for audio streaming."""
+        if status:
+            print(f"Audio callback status: {status}")
+
+        with self.stream_lock:
+            if not self.playing or self.instrumental_data is None:
+                outdata[:] = 0
+                return
+
+            # Calculate how many frames to read
+            start_frame = self.current_frame
+            end_frame = min(start_frame + frames, self.total_frames)
+            frames_to_read = end_frame - start_frame
+
+            if frames_to_read <= 0:
+                # End of audio
+                outdata[:] = 0
+                self.playing = False
+                return
+
+            # Mix instrumental and vocals
+            mix = self.instrumental_data[start_frame:end_frame] * self.instrumental_volume
+
+            if self.vocals_enabled and self.vocals_data is not None:
+                mix += self.vocals_data[start_frame:end_frame] * self.vocals_volume
+
+            # Clip to prevent distortion
+            mix = np.clip(mix, -1.0, 1.0)
+
+            # Write to output
+            outdata[:frames_to_read] = mix
+            if frames_to_read < frames:
+                outdata[frames_to_read:] = 0
+
+            # Update position
+            self.current_frame = end_frame
+
     def load_audio(self, instrumental_path: str, vocals_path: Optional[str] = None) -> bool:
         """Load audio files for playback."""
         try:
@@ -179,25 +215,36 @@ class AudioManager:
                 return False
 
             print(f"Loading instrumental audio: {instrumental_path}")
-            self.instrumental_sound = pygame.mixer.Sound(instrumental_to_load)
-            self.instrumental_channel = pygame.mixer.Channel(0)
+            self.instrumental_data, self.sample_rate = sf.read(instrumental_to_load, dtype="float32")
+
+            # Ensure stereo
+            if self.instrumental_data.ndim == 1:
+                self.instrumental_data = np.column_stack([self.instrumental_data, self.instrumental_data])
 
             if vocals_path and os.path.exists(vocals_path):
                 vocals_to_load = self._apply_pitch_shift(vocals_path, self.pitch_shift)
                 if vocals_to_load:
                     print(f"Loading vocals audio: {vocals_path}")
-                    self.vocals_sound = pygame.mixer.Sound(vocals_to_load)
-                    self.vocals_channel = pygame.mixer.Channel(1)
-                else:
-                    self.vocals_sound = None
-                    self.vocals_channel = None
-            else:
-                self.vocals_sound = None
-                self.vocals_channel = None
+                    self.vocals_data, _ = sf.read(vocals_to_load, dtype="float32")
 
-            if self.instrumental_sound:
-                self.total_duration = self.instrumental_sound.get_length()
-                print(f"Total song duration: {int(self.total_duration // 60):02d}:{int(self.total_duration % 60):02d}")
+                    # Ensure stereo and same length
+                    if self.vocals_data.ndim == 1:
+                        self.vocals_data = np.column_stack([self.vocals_data, self.vocals_data])
+
+                    # Pad or trim to match instrumental length
+                    if len(self.vocals_data) < len(self.instrumental_data):
+                        padding = len(self.instrumental_data) - len(self.vocals_data)
+                        self.vocals_data = np.vstack([self.vocals_data, np.zeros((padding, 2), dtype=np.float32)])
+                    elif len(self.vocals_data) > len(self.instrumental_data):
+                        self.vocals_data = self.vocals_data[: len(self.instrumental_data)]
+                else:
+                    self.vocals_data = None
+            else:
+                self.vocals_data = None
+
+            self.total_frames = len(self.instrumental_data)
+            duration = self.total_frames / self.sample_rate
+            print(f"Total song duration: {int(duration // 60):02d}:{int(duration % 60):02d}")
 
             if self.preload_pitches:
                 print("\n" + "=" * 60)
@@ -215,58 +262,57 @@ class AudioManager:
 
     def play(self) -> None:
         """Start playback."""
-        if not self.instrumental_sound:
+        if self.instrumental_data is None:
             return
 
-        self.playing = True
-        self.start_time = time.time()
-        self.accumulated_pause_time = 0.0
-        self.current_position = 0.0
+        with self.stream_lock:
+            self.playing = True
 
-        if self.instrumental_channel:
-            self.instrumental_channel.play(self.instrumental_sound)
-
-        if self.vocals_sound and self.vocals_channel:
-            self.vocals_channel.play(self.vocals_sound)
-            self.vocals_channel.set_volume(1.0 if self.vocals_enabled else 0.0)
+            if self.stream is None:
+                self.stream = sd.OutputStream(
+                    samplerate=self.sample_rate,
+                    channels=2,
+                    callback=self._audio_callback,
+                    blocksize=2048,
+                )
+                self.stream.start()
 
     def pause(self) -> None:
         """Pause playback."""
-        if self.playing:
-            self.pause_time = time.time()
-            pygame.mixer.pause()
+        with self.stream_lock:
             self.playing = False
 
     def resume(self) -> None:
         """Resume playback."""
-        if not self.playing:
-            pause_duration = time.time() - self.pause_time
-            self.accumulated_pause_time += pause_duration
-            pygame.mixer.unpause()
+        with self.stream_lock:
             self.playing = True
 
     def stop(self) -> None:
-        """Stop playback."""
-        pygame.mixer.stop()
-        self.playing = False
-        self.current_position = 0.0
-        self.accumulated_pause_time = 0.0
+        """Stop playback and reset position."""
+        with self.stream_lock:
+            self.playing = False
+            self.current_frame = 0
+
+    def seek(self, position_seconds: float) -> None:
+        """Seek to a specific position in seconds."""
+        if self.total_frames == 0:
+            return
+
+        with self.stream_lock:
+            target_frame = int(position_seconds * self.sample_rate)
+            self.current_frame = max(0, min(target_frame, self.total_frames))
 
     def toggle_vocals(self) -> None:
         """Toggle vocals on/off."""
         self.vocals_enabled = not self.vocals_enabled
-        if self.vocals_channel:
-            self.vocals_channel.set_volume(1.0 if self.vocals_enabled else 0.0)
 
     def set_instrumental_volume(self, volume: float) -> None:
         """Set instrumental volume (0.0 to 1.0)."""
-        if self.instrumental_channel:
-            self.instrumental_channel.set_volume(max(0.0, min(1.0, volume)))
+        self.instrumental_volume = max(0.0, min(1.0, volume))
 
     def set_vocals_volume(self, volume: float) -> None:
         """Set vocals volume (0.0 to 1.0)."""
-        if self.vocals_channel and self.vocals_enabled:
-            self.vocals_channel.set_volume(max(0.0, min(1.0, volume)))
+        self.vocals_volume = max(0.0, min(1.0, volume))
 
     def change_pitch(self, delta: int) -> bool:
         """Change pitch by delta semitones."""
@@ -277,7 +323,15 @@ class AudioManager:
             return False
 
         was_playing = self.playing
-        pygame.mixer.stop()
+        current_position = self.get_position()
+
+        # Stop current playback
+        self.stop()
+        if self.stream:
+            self.stream.stop()
+            self.stream.close()
+            self.stream = None
+
         self.pitch_shift = new_pitch
 
         instrumental_cache_key = f"{self.instrumental_path}_{new_pitch}"
@@ -292,9 +346,14 @@ class AudioManager:
             print("Failed to reload audio with new pitch")
             return False
 
-        if was_playing and self.instrumental_sound:
+        # Restore position and playback state
+        self.seek(current_position)
+
+        if was_playing:
             self.play()
-            print(f"Pitch changed to {self.pitch_shift:+d}. Playback restarted from beginning.")
+            print(f"Pitch changed to {self.pitch_shift:+d}. Playback continued from {current_position:.1f}s")
+        else:
+            print(f"Pitch changed to {self.pitch_shift:+d}.")
 
         return True
 
@@ -303,21 +362,18 @@ class AudioManager:
         delta = pitch - self.pitch_shift
         return self.change_pitch(delta)
 
-    def update_position(self) -> float:
-        """Update and return current playback position in seconds."""
-        if self.playing:
-            elapsed_time = time.time() - self.start_time - self.accumulated_pause_time
-            self.current_position = elapsed_time
-            return self.current_position
-        return self.current_position
-
     def get_position(self) -> float:
         """Get current playback position in seconds."""
-        return self.current_position
+        with self.stream_lock:
+            if self.sample_rate == 0:
+                return 0.0
+            return self.current_frame / self.sample_rate
 
     def get_duration(self) -> float:
         """Get total duration in seconds."""
-        return self.total_duration
+        if self.sample_rate == 0:
+            return 0.0
+        return self.total_frames / self.sample_rate
 
     def is_playing(self) -> bool:
         """Check if audio is currently playing."""
@@ -325,17 +381,14 @@ class AudioManager:
 
     def is_finished(self) -> bool:
         """Check if playback has finished."""
-        if not self.mixer_initialized:
-            return True
-        if self.instrumental_channel:
-            try:
-                return not self.instrumental_channel.get_busy()
-            except pygame.error:
-                return True
-        return True
+        return self.current_frame >= self.total_frames
 
     def quit(self) -> None:
         """Clean up resources."""
-        if self.mixer_initialized:
-            pygame.mixer.quit()
-            self.mixer_initialized = False
+        with self.stream_lock:
+            self.playing = False
+
+        if self.stream:
+            self.stream.stop()
+            self.stream.close()
+            self.stream = None
