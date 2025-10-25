@@ -4,19 +4,53 @@
 import os
 import sys
 import time
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from typing import Any, List, Optional
 
 # Set environment variable to hide pygame welcome message
 os.environ["PYGAME_HIDE_SUPPORT_PROMPT"] = "1"
 
 import pygame  # noqa: E402
+import pyrubberband as pyrb
+import soundfile as sf
+
+
+def _pitch_shift_worker(args: tuple) -> tuple:
+    """Worker function for parallel pitch shifting.
+
+    Args:
+        args: Tuple of (audio_path, pitch_semitones, output_path)
+
+    Returns:
+        Tuple of (pitch_semitones, output_path, success)
+    """
+    audio_path, pitch_semitones, output_path = args
+
+    try:
+        # Load audio
+        y, sr = sf.read(audio_path, dtype="float32")
+
+        # Apply pitch shift
+        y_shifted = pyrb.pitch_shift(y, sr, pitch_semitones)
+
+        # Save to output file
+        sf.write(output_path, y_shifted, sr)
+
+        return (pitch_semitones, output_path, True)
+    except Exception:
+        return (pitch_semitones, None, False)
 
 
 class KaraokePlayer:
     """Class to play audio with synchronized lyrics."""
 
-    def __init__(self) -> None:
-        """Initialize the karaoke player with UI and audio components."""
+    def __init__(self, pitch_shift: int = 0, preload_pitches: bool = True) -> None:
+        """Initialize the karaoke player with UI and audio components.
+
+        Args:
+            pitch_shift: Initial pitch shift in semitones (positive = higher, negative = lower)
+            preload_pitches: Whether to pre-generate common pitch shifts for instant switching
+        """
         pygame.init()
         pygame.mixer.init()
         pygame.mixer.set_num_channels(8)  # Set more channels for flexibility
@@ -42,6 +76,7 @@ class KaraokePlayer:
         self.BLUE = (0, 0, 255)
         self.GRAY = (150, 150, 150)
         self.YELLOW = (255, 255, 0)
+        self.GREEN = (0, 255, 0)
 
         # Playback state
         self.playing = False
@@ -59,6 +94,16 @@ class KaraokePlayer:
         self.start_time = 0.0
         self.pause_time = 0.0
         self.accumulated_pause_time = 0.0
+
+        # Pitch control
+        self.pitch_shift = pitch_shift
+        self.preload_pitches = preload_pitches
+        self.instrumental_path: Optional[str] = None
+        self.vocals_path: Optional[str] = None
+        self.cache_dir: Optional[str] = None  # Will be set when audio is loaded
+        self.pitch_shifted_files: dict = {}
+        # Common pitch range for pre-generation (reduced for faster startup)
+        self.preload_range = range(-3, 4)  # -3 to +3 semitones (covers most voice ranges)
 
     def _setup_fonts(self) -> None:
         """Set up fonts with CJK character support.
@@ -138,6 +183,129 @@ class KaraokePlayer:
                 self.font = pygame.font.SysFont("Arial", 32)
                 self.small_font = pygame.font.SysFont("Arial", 24)
 
+    def _setup_cache_directory(self, audio_path: str) -> None:
+        """Set up persistent cache directory for pitch-shifted files.
+
+        Args:
+            audio_path: Path to the main audio file (used to determine cache location)
+        """
+        if not self.cache_dir:
+            # Create cache directory in the same location as the audio file
+            audio_dir = os.path.dirname(audio_path)
+            base_name = os.path.splitext(os.path.basename(audio_path))[0]
+            # Remove _Instruments suffix if present
+            if base_name.endswith("_Instruments"):
+                base_name = base_name[:-12]
+            self.cache_dir = os.path.join(audio_dir, f"{base_name}_pitch_cache")
+            os.makedirs(self.cache_dir, exist_ok=True)
+            print(f"Using pitch cache directory: {self.cache_dir}")
+
+    def _preload_pitch_shifts(self, audio_paths: list, pitch_range: range) -> None:
+        """Pre-generate pitch-shifted versions of audio for instant switching using parallel processing.
+
+        Args:
+            audio_paths: List of audio file paths to process (e.g., [instrumental_path, vocals_path])
+            pitch_range: Range of pitch shifts to pre-generate (e.g., range(-3, 4) for -3 to +3)
+        """
+        # Prepare arguments for parallel processing across all tracks
+        tasks = []
+        existing_count = 0
+        for audio_path in audio_paths:
+            for pitch in pitch_range:
+                if pitch == 0:
+                    continue  # Skip original pitch
+                cache_key = f"{audio_path}_{pitch}"
+                output_path = os.path.join(
+                    self.cache_dir, f"{os.path.splitext(os.path.basename(audio_path))[0]}_pitch{pitch:+d}.wav"
+                )
+
+                # Check if file already exists in cache
+                if os.path.exists(output_path):
+                    self.pitch_shifted_files[cache_key] = output_path
+                    existing_count += 1
+                elif cache_key not in self.pitch_shifted_files:
+                    tasks.append((audio_path, pitch, output_path))
+
+        if existing_count > 0:
+            print(f"✓ Found {existing_count} cached pitch shifts")
+
+        if not tasks:
+            print("✓ All pitch shifts already cached!")
+            return  # All pitches already cached
+
+        num_tracks = len(audio_paths)
+        num_pitches = len([p for p in pitch_range if p != 0])
+        print(f"\nGenerating {len(tasks)} new pitch shifts ({num_pitches} pitches × {num_tracks} track(s))...")
+
+        # Use ProcessPoolExecutor for CPU-bound work
+        completed = 0
+        max_workers = min(os.cpu_count() or 4, len(tasks))  # Use available CPUs but not more than tasks
+
+        with ProcessPoolExecutor(max_workers=max_workers) as executor:
+            # Submit all tasks (both tracks, all pitches)
+            futures = {executor.submit(_pitch_shift_worker, task): task for task in tasks}
+
+            # Process results as they complete
+            for future in as_completed(futures):
+                pitch_semitones, output_path, success = future.result()
+
+                if success:
+                    # Cache the result - need to extract audio_path from task
+                    task = futures[future]
+                    cache_key = f"{task[0]}_{pitch_semitones}"
+                    self.pitch_shifted_files[cache_key] = output_path
+
+                completed += 1
+                print(f"  Progress: {completed}/{len(tasks)} pitch shifts completed", end="\r")
+
+        print(f"\n✓ Generated {len(tasks)} new pitch shifts using {max_workers} CPU cores!")
+        print(f"✓ Total cached: {len(self.pitch_shifted_files)} pitch shifts ready for instant switching")
+
+    def _apply_pitch_shift(self, audio_path: str, pitch_semitones: int) -> Optional[str]:
+        """Apply pitch shift to an audio file using Rubber Band for fast processing.
+
+        Args:
+            audio_path: Path to the original audio file
+            pitch_semitones: Number of semitones to shift (positive = higher, negative = lower)
+
+        Returns:
+            Path to the pitch-shifted audio file, or None if failed
+        """
+        if pitch_semitones == 0:
+            return audio_path
+
+        # Create cache key for this file and pitch combination
+        cache_key = f"{audio_path}_{pitch_semitones}"
+        if cache_key in self.pitch_shifted_files:
+            return self.pitch_shifted_files[cache_key]
+
+        try:
+            print(f"Applying pitch shift of {pitch_semitones:+d} semitones to {os.path.basename(audio_path)}...")
+
+            # Load audio with soundfile
+            y, sr = sf.read(audio_path, dtype="float32")
+
+            # pyrubberband expects shape (n_samples, n_channels) for stereo
+            # or (n_samples,) for mono
+            # Apply pitch shift using Rubber Band (much faster than librosa)
+            y_shifted = pyrb.pitch_shift(y, sr, pitch_semitones)
+
+            # Save to cache directory
+            output_path = os.path.join(
+                self.cache_dir, f"{os.path.splitext(os.path.basename(audio_path))[0]}_pitch{pitch_semitones:+d}.wav"
+            )
+            sf.write(output_path, y_shifted, sr)
+
+            # Cache the result
+            self.pitch_shifted_files[cache_key] = output_path
+
+            print(f"Pitch shifted to {self.pitch_shift:+d} semitones")
+            return output_path
+
+        except Exception as e:
+            print(f"Error applying pitch shift: {e}")
+            return None
+
     def load_audio(self, instrumental_path: str, vocals_path: Optional[str] = None) -> bool:
         """Load audio files for playback.
 
@@ -149,16 +317,33 @@ class KaraokePlayer:
             True if loading was successful, False otherwise
         """
         try:
+            # Store original paths for re-loading with different pitch
+            self.instrumental_path = instrumental_path
+            self.vocals_path = vocals_path
+
+            # Set up persistent cache directory
+            self._setup_cache_directory(instrumental_path)
+
+            # Apply pitch shift if needed
+            instrumental_to_load = self._apply_pitch_shift(instrumental_path, self.pitch_shift)
+            if not instrumental_to_load:
+                return False
+
             print(f"Loading instrumental audio: {instrumental_path}")
-            self.instrumental_sound = pygame.mixer.Sound(instrumental_path)
+            self.instrumental_sound = pygame.mixer.Sound(instrumental_to_load)
             # Reserve channel 0 for instrumental
             self.instrumental_channel = pygame.mixer.Channel(0)
 
             if vocals_path and os.path.exists(vocals_path):
-                print(f"Loading vocals audio: {vocals_path}")
-                self.vocals_sound = pygame.mixer.Sound(vocals_path)
-                # Reserve channel 1 for vocals
-                self.vocals_channel = pygame.mixer.Channel(1)
+                vocals_to_load = self._apply_pitch_shift(vocals_path, self.pitch_shift)
+                if vocals_to_load:
+                    print(f"Loading vocals audio: {vocals_path}")
+                    self.vocals_sound = pygame.mixer.Sound(vocals_to_load)
+                    # Reserve channel 1 for vocals
+                    self.vocals_channel = pygame.mixer.Channel(1)
+                else:
+                    self.vocals_sound = None
+                    self.vocals_channel = None
             else:
                 self.vocals_sound = None
                 self.vocals_channel = None
@@ -166,7 +351,19 @@ class KaraokePlayer:
             # Set total duration of the song
             if self.instrumental_sound:
                 self.total_duration = self.instrumental_sound.get_length()
-                print(f"Total song duration: {int(self.total_duration//60):02d}:{int(self.total_duration%60):02d}")
+                print(f"Total song duration: {int(self.total_duration // 60):02d}:{int(self.total_duration % 60):02d}")
+
+            # Pre-generate common pitch shifts for instant switching
+            if self.preload_pitches:
+                print("\n" + "=" * 60)
+                # Collect all tracks to pre-generate
+                tracks_to_preload = [instrumental_path]
+                if vocals_path and os.path.exists(vocals_path):
+                    tracks_to_preload.append(vocals_path)
+
+                # Pre-generate all tracks and pitches in parallel
+                self._preload_pitch_shifts(tracks_to_preload, self.preload_range)
+                print("=" * 60 + "\n")
 
             return True
         except Exception as e:
@@ -192,6 +389,70 @@ class KaraokePlayer:
             else:
                 self.vocals_channel.set_volume(0.0)
                 print("Vocals disabled")
+
+    def change_pitch(self, delta: int) -> bool:
+        """Change pitch by a given number of semitones and reload audio.
+
+        Args:
+            delta: Number of semitones to add to current pitch shift
+
+        Returns:
+            True if pitch change was successful, False otherwise
+        """
+        new_pitch = self.pitch_shift + delta
+
+        # Limit pitch range to reasonable values (-12 to +12 semitones = 1 octave each way)
+        if new_pitch < -12 or new_pitch > 12:
+            print(f"Pitch shift limited to ±12 semitones (current: {self.pitch_shift:+d})")
+            return False
+
+        # Store current playback state
+        was_playing = self.playing
+
+        # Stop current playback
+        pygame.mixer.stop()
+
+        # Update pitch
+        self.pitch_shift = new_pitch
+
+        # Check if this pitch is already pre-generated
+        instrumental_cache_key = f"{self.instrumental_path}_{new_pitch}"
+        is_preloaded = instrumental_cache_key in self.pitch_shifted_files
+
+        if is_preloaded:
+            print(f"Switching to pitch {self.pitch_shift:+d} semitones (pre-loaded, instant)...")
+        else:
+            print(f"Processing pitch shift to {self.pitch_shift:+d} semitones (this may take a moment)...")
+
+        # Reload audio with new pitch
+        if not self.instrumental_path:
+            return False
+
+        if not self.load_audio(self.instrumental_path, self.vocals_path):
+            print("Failed to reload audio with new pitch")
+            return False
+
+        # Resume playback if it was playing
+        # Note: pygame mixer doesn't support starting from a specific position,
+        # so we restart from the beginning
+        if was_playing and self.instrumental_sound:
+            self.playing = True
+            self.start_time = time.time()
+            self.accumulated_pause_time = 0.0
+            self.current_position = 0.0
+
+            # Play instrumental
+            if self.instrumental_channel:
+                self.instrumental_channel.play(self.instrumental_sound)
+
+            # Play vocals if enabled
+            if self.vocals_sound and self.vocals_channel:
+                self.vocals_channel.play(self.vocals_sound)
+                self.vocals_channel.set_volume(1.0 if self.vocals_enabled else 0.0)
+
+            print(f"Pitch changed to {self.pitch_shift:+d}. Playback restarted from beginning.")
+
+        return True
 
     def play(self) -> None:
         """Start playback and run the main display loop."""
@@ -238,6 +499,12 @@ class KaraokePlayer:
                     elif event.key == pygame.K_v:
                         # Toggle vocals
                         self.toggle_vocals()
+                    elif event.key == pygame.K_UP:
+                        # Increase pitch by 1 semitone
+                        self.change_pitch(1)
+                    elif event.key == pygame.K_DOWN:
+                        # Decrease pitch by 1 semitone
+                        self.change_pitch(-1)
                     elif event.key == pygame.K_ESCAPE:
                         running = False
 
@@ -310,6 +577,13 @@ class KaraokePlayer:
         vocals_rect = vocals_surface.get_rect(topleft=(20, 15))
         self.screen.blit(vocals_surface, vocals_rect)
 
+        # Draw pitch shift status
+        pitch_text = f"Pitch: {self.pitch_shift:+d} semitones" if self.pitch_shift != 0 else "Pitch: 0 (Original)"
+        pitch_color = self.GREEN if self.pitch_shift > 0 else (self.YELLOW if self.pitch_shift < 0 else self.WHITE)
+        pitch_surface = self.small_font.render(pitch_text, True, pitch_color)
+        pitch_rect = pitch_surface.get_rect(topleft=(200, 15))
+        self.screen.blit(pitch_surface, pitch_rect)
+
         # Draw play/pause status with icon
         play_status = "Playing" if self.playing else "Paused"
         play_color = self.WHITE if self.playing else self.GRAY
@@ -328,7 +602,7 @@ class KaraokePlayer:
         self.screen.blit(bottom_overlay, bottom_overlay_rect)
 
         # Draw controls help
-        controls_text = "[SPACE] Pause/Play  •  [V] Toggle Vocals  •  [ESC] Quit"
+        controls_text = "[SPACE] Pause/Play  •  [V] Toggle Vocals  •  [↑/↓] Pitch  •  [ESC] Quit"
         controls_surface = self.small_font.render(controls_text, True, self.WHITE)
         controls_rect = controls_surface.get_rect(center=(self.WIDTH / 2, self.HEIGHT - 20))
         self.screen.blit(controls_surface, controls_rect)
@@ -514,5 +788,7 @@ class KaraokePlayer:
 
     def quit(self) -> None:
         """Clean up pygame resources."""
+        # Note: Pitch-shifted files are kept in cache directory for future sessions
+        # Cache location: {song_directory}/{song_name}_pitch_cache/
         pygame.mixer.quit()
         pygame.quit()
