@@ -435,7 +435,7 @@ class QtKaraokePlayer(QMainWindow):
             return
 
         current_time = self.audio_manager.get_position()
-        segments = self.transcription.get_segments_around_time(current_time, before=2, after=2)
+        segments = self.transcription.get_segments_around_time(current_time, before=4, after=4)
 
         if not segments:
             self.lyrics_display.setText("No lyrics at this time")
