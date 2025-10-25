@@ -21,13 +21,22 @@ The project follows a pipeline architecture with three main processing stages:
    - Parses SRT subtitle output into structured JSON with start/end timestamps
    - The `Transcription` class provides segment retrieval with context (before/after segments)
 
-3. **Karaoke Player** (`src/player.py`): Real-time synchronized playback
-   - Built on pygame for audio mixing and UI rendering
+3. **Audio Manager** (`src/audio_manager.py`): Audio playback engine
+   - Built on pygame.mixer for cross-platform audio playback
    - Manages separate channels for instrumental and vocals tracks
-   - Displays scrolling lyrics with the active segment highlighted
-   - Handles CJK (Chinese, Japanese, Korean) font rendering across platforms
+   - Handles pitch shifting with caching and pre-generation
+   - Provides clean API for playback control (play, pause, stop, pitch, volume)
+   - Decoupled from UI for flexibility
 
-4. **GUI Launcher** (`src/launcher.py`): Modern graphical interface
+4. **Karaoke Player** (`src/qt_player.py`): Modern PyQt6 player UI
+   - Built with PyQt6 for native desktop experience
+   - Modern controls: play/pause button, vocals toggle, pitch slider
+   - Timeline scrubber for navigation
+   - Real-time lyrics display with synchronized highlighting
+   - Keyboard shortcuts for quick control
+   - Integrates with AudioManager for playback
+
+5. **GUI Launcher** (`src/launcher.py`): Project management interface
    - Built with PyQt6 for cross-platform desktop GUI
    - Provides drag & drop file selection and visual option controls
    - Uses background threading to prevent UI blocking during processing
@@ -149,18 +158,32 @@ The shell script acts as a wrapper around whisper.cpp:
 - Enables optional audio chunking at silences for better transcription accuracy
 - Exports `WHISPER_CPP_PATH` environment variable before invoking whisper.cpp
 
-### Player Controls (src/player.py)
+### Player Controls (src/qt_player.py)
 
-During playback, the player supports:
+The Qt player provides both GUI controls and keyboard shortcuts:
+
+**GUI Controls:**
+- Play/Pause button: Start or pause playback
+- Vocals toggle button: Show vocals on/off status
+- Pitch slider: Adjust pitch from -12 to +12 semitones with live preview
+- Timeline scrubber: Visual progress indicator (scrubbing not yet implemented)
+- Time display: Current time / Total duration
+
+**Keyboard Shortcuts:**
 - SPACE: Play/Pause
 - V: Toggle vocals on/off
 - UP/DOWN arrows: Increase/decrease pitch by 1 semitone (range: -12 to +12)
 - ESC: Quit
-- Full screen mode with centered active lyrics
 
-### Pitch Shifting (src/player.py)
+**Lyrics Display:**
+- Auto-scrolling synchronized lyrics
+- Current line highlighted in blue and enlarged
+- Previous/next lines shown in context with dimmed color
+- HTML-formatted for better readability
 
-The player includes real-time pitch shifting capabilities with intelligent pre-generation:
+### Pitch Shifting (src/audio_manager.py)
+
+The audio manager includes real-time pitch shifting capabilities with intelligent pre-generation:
 
 **Core Technology:**
 - Uses `pyrubberband` (Rubber Band audio library) for fast, high-quality pitch shifting
@@ -197,14 +220,18 @@ The player includes real-time pitch shifting capabilities with intelligent pre-g
 - Switching between cached pitches: < 1 second (instant)
 - Subsequent sessions: instant loading from cache (no regeneration)
 
-### Font Handling for CJK Characters
+### UI Architecture
 
-The player automatically selects appropriate fonts based on platform:
-- macOS: Hiragino Sans GB, PingFang SC, STHeiti, AppleGothic, Osaka
-- Windows: Microsoft JhengHei, Microsoft YaHei, Yu Gothic UI, Meiryo, Malgun Gothic
-- Linux: Noto Sans CJK variants, WenQuanYi Zen Hei
+The application uses PyQt6 for all user interfaces:
+- **Launcher** (`src/launcher.py`): Initial file selection and configuration
+- **Player** (`src/qt_player.py`): Playback interface with controls and lyrics
+- **Audio Manager** (`src/audio_manager.py`): Backend audio engine using pygame.mixer
 
-Falls back to pygame default font if none of these are available.
+This separation allows for:
+- Clean architecture with decoupled UI and audio logic
+- Reusable audio engine for different UI implementations
+- Native look and feel across platforms (Fusion style)
+- Modern controls and better user experience
 
 ## Testing Strategy
 
