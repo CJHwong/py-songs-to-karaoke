@@ -22,10 +22,12 @@ The project follows a pipeline architecture with three main processing stages:
    - The `Transcription` class provides segment retrieval with context (before/after segments)
 
 3. **Audio Manager** (`src/audio_manager.py`): Audio playback engine
-   - Built on pygame.mixer for cross-platform audio playback
-   - Manages separate channels for instrumental and vocals tracks
-   - Handles pitch shifting with caching and pre-generation
-   - Provides clean API for playback control (play, pause, stop, pitch, volume)
+   - Built on sounddevice for cross-platform audio streaming with low latency
+   - Uses numpy arrays for efficient audio mixing of instrumental and vocals tracks
+   - Implements thread-safe streaming callback for real-time audio processing
+   - Handles pitch shifting with persistent caching and parallel pre-generation
+   - Supports seeking to arbitrary positions in the audio stream
+   - Provides clean API for playback control (play, pause, stop, seek, pitch, volume)
    - Decoupled from UI for flexibility
 
 4. **Karaoke Player** (`src/qt_player.py`): Modern PyQt6 player UI
@@ -166,7 +168,7 @@ The Qt player provides both GUI controls and keyboard shortcuts:
 - Play/Pause button: Start or pause playback
 - Vocals toggle button: Show vocals on/off status
 - Pitch slider: Adjust pitch from -12 to +12 semitones with live preview
-- Timeline scrubber: Visual progress indicator (scrubbing not yet implemented)
+- Timeline scrubber: Visual progress indicator with click-to-seek functionality
 - Time display: Current time / Total duration
 
 **Keyboard Shortcuts:**
@@ -206,12 +208,12 @@ The audio manager includes real-time pitch shifting capabilities with intelligen
 - Example: `my-song/my-song_pitch_cache/my-song_Instruments_pitch_+3.wav`
 
 **Runtime Behavior:**
-- Changes can be made during playback; playback will restart from the beginning after processing
-  - Note: pygame mixer doesn't support resuming from a specific position after changing audio
+- Changes can be made during playback; playback continues from the current position after processing
+  - sounddevice supports seeking, so the audio manager restores the playback position after pitch change
 - Cached pitches (both pre-generated and previously used) switch **instantly**
 - Non-cached pitches take 1-2 seconds to process on first use, then cached for future use
 - Both instrumental and vocal tracks are pitch-shifted together
-- UI displays current pitch shift with color coding (green for positive, yellow for negative)
+- UI displays current pitch shift with color coding (green for positive, orange for negative)
 - Cache files remain on disk for future sessions (not deleted on exit)
 
 **Performance:**
@@ -225,13 +227,14 @@ The audio manager includes real-time pitch shifting capabilities with intelligen
 The application uses PyQt6 for all user interfaces:
 - **Launcher** (`src/launcher.py`): Initial file selection and configuration
 - **Player** (`src/qt_player.py`): Playback interface with controls and lyrics
-- **Audio Manager** (`src/audio_manager.py`): Backend audio engine using pygame.mixer
+- **Audio Manager** (`src/audio_manager.py`): Backend audio engine using sounddevice for streaming
 
 This separation allows for:
 - Clean architecture with decoupled UI and audio logic
 - Reusable audio engine for different UI implementations
 - Native look and feel across platforms (Fusion style)
 - Modern controls and better user experience
+- Full seeking support with sounddevice streaming backend
 
 ## Testing Strategy
 

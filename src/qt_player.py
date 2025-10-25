@@ -6,7 +6,7 @@ import time
 from typing import Optional
 
 from PyQt6.QtCore import Qt, QTimer
-from PyQt6.QtGui import QKeyEvent
+from PyQt6.QtGui import QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QApplication,
     QHBoxLayout,
@@ -44,6 +44,7 @@ class QtKaraokePlayer(QMainWindow):
         self.update_timer.start(50)  # Update at ~20 FPS
 
         self.init_ui()
+        self.setup_shortcuts()
 
     def init_ui(self):
         """Initialize the user interface."""
@@ -124,6 +125,10 @@ class QtKaraokePlayer(QMainWindow):
         self.timeline_slider.setRange(0, 1000)
         self.timeline_slider.setValue(0)
         self.timeline_slider.setEnabled(False)  # Will enable after audio loads
+        self.timeline_slider.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # Don't capture arrow keys
+        self.timeline_slider.sliderPressed.connect(self.on_timeline_pressed)
+        self.timeline_slider.sliderReleased.connect(self.on_timeline_released)
+        self.timeline_dragging = False
         self.timeline_slider.setStyleSheet(
             """
             QSlider::groove:horizontal {
@@ -168,6 +173,7 @@ class QtKaraokePlayer(QMainWindow):
         self.pitch_slider.setValue(self.audio_manager.pitch_shift)
         self.pitch_slider.setTickPosition(QSlider.TickPosition.TicksBelow)
         self.pitch_slider.setTickInterval(1)
+        self.pitch_slider.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # Don't capture arrow keys
         self.pitch_slider.valueChanged.connect(self.on_pitch_changed)
         self.pitch_slider.setStyleSheet(
             """
@@ -214,7 +220,9 @@ class QtKaraokePlayer(QMainWindow):
         main_layout.addWidget(self.lyrics_display, 1)  # Give it stretch factor
 
         # ===== Controls Help =====
-        help_label = QLabel("Keyboard: [SPACE] Pause/Play  •  [V] Toggle Vocals  •  [↑/↓] Pitch  •  [ESC] Quit")
+        help_label = QLabel(
+            "Keyboard: [SPACE] Pause/Play  •  [V] Toggle Vocals  •  [↑/↓] Pitch  •  [←/→] Seek ±5s  •  [ESC] Quit"
+        )
         help_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         help_label.setStyleSheet("font-size: 11px; color: #999; margin-top: 10px;")
         main_layout.addWidget(help_label)
@@ -229,6 +237,52 @@ class QtKaraokePlayer(QMainWindow):
             }
         """
         )
+
+    def setup_shortcuts(self):
+        """Set up keyboard shortcuts that work regardless of widget focus."""
+        # Space: Play/Pause
+        QShortcut(QKeySequence(Qt.Key.Key_Space), self).activated.connect(self.toggle_play_pause)
+
+        # V: Toggle vocals
+        QShortcut(QKeySequence(Qt.Key.Key_V), self).activated.connect(self.toggle_vocals)
+
+        # Up arrow: Increase pitch
+        QShortcut(QKeySequence(Qt.Key.Key_Up), self).activated.connect(self.pitch_up)
+
+        # Down arrow: Decrease pitch
+        QShortcut(QKeySequence(Qt.Key.Key_Down), self).activated.connect(self.pitch_down)
+
+        # Left arrow: Seek backward 5 seconds
+        QShortcut(QKeySequence(Qt.Key.Key_Left), self).activated.connect(self.seek_backward)
+
+        # Right arrow: Seek forward 5 seconds
+        QShortcut(QKeySequence(Qt.Key.Key_Right), self).activated.connect(self.seek_forward)
+
+        # Escape: Quit
+        QShortcut(QKeySequence(Qt.Key.Key_Escape), self).activated.connect(self.close)
+
+    def pitch_up(self):
+        """Increase pitch by 1 semitone."""
+        new_pitch = min(12, self.audio_manager.pitch_shift + 1)
+        self.pitch_slider.setValue(new_pitch)
+
+    def pitch_down(self):
+        """Decrease pitch by 1 semitone."""
+        new_pitch = max(-12, self.audio_manager.pitch_shift - 1)
+        self.pitch_slider.setValue(new_pitch)
+
+    def seek_backward(self):
+        """Seek backward 5 seconds."""
+        current_position = self.audio_manager.get_position()
+        new_position = max(0, current_position - 5.0)
+        self.audio_manager.seek(new_position)
+
+    def seek_forward(self):
+        """Seek forward 5 seconds."""
+        current_position = self.audio_manager.get_position()
+        total_duration = self.audio_manager.get_duration()
+        new_position = min(total_duration, current_position + 5.0)
+        self.audio_manager.seek(new_position)
 
     def load_audio(self, instrumental_path: str, vocals_path: Optional[str] = None) -> bool:
         """Load audio files."""
@@ -264,7 +318,7 @@ class QtKaraokePlayer(QMainWindow):
             """
             )
         else:
-            if self.audio_manager.current_position == 0:
+            if self.audio_manager.get_position() == 0:
                 self.audio_manager.play()
             else:
                 self.audio_manager.resume()
@@ -337,13 +391,20 @@ class QtKaraokePlayer(QMainWindow):
         if value != self.audio_manager.pitch_shift:
             self.audio_manager.set_pitch(value)
 
+    def on_timeline_pressed(self) -> None:
+        """Handle timeline slider press - pause updates during drag."""
+        self.timeline_dragging = True
+
+    def on_timeline_released(self) -> None:
+        """Handle timeline slider release - seek to new position."""
+        self.timeline_dragging = False
+        if self.audio_manager.get_duration() > 0:
+            position = (self.timeline_slider.value() / 1000.0) * self.audio_manager.get_duration()
+            self.audio_manager.seek(position)
+
     def update_ui(self) -> None:
         """Update UI elements based on current playback state."""
-        # Update position
-        if self.audio_manager.is_playing():
-            self.audio_manager.update_position()
-
-        # Update time display
+        # Update time display (position is automatically tracked by audio callback)
         current_time = self.audio_manager.get_position()
         total_time = self.audio_manager.get_duration()
 
@@ -355,8 +416,8 @@ class QtKaraokePlayer(QMainWindow):
         time_text = f"{current_min:02d}:{current_sec:02d} / {total_min:02d}:{total_sec:02d}"
         self.time_label.setText(time_text)
 
-        # Update timeline slider
-        if total_time > 0:
+        # Update timeline slider (only if not being dragged)
+        if total_time > 0 and not self.timeline_dragging:
             position_percent = (current_time / total_time) * 1000
             self.timeline_slider.setValue(int(position_percent))
 
@@ -392,23 +453,6 @@ class QtKaraokePlayer(QMainWindow):
 
         html_content = "<br><br>".join(lines)
         self.lyrics_display.setText(html_content)
-
-    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
-        """Handle keyboard shortcuts."""
-        if event.key() == Qt.Key.Key_Space:
-            self.toggle_play_pause()
-        elif event.key() == Qt.Key.Key_V:
-            self.toggle_vocals()
-        elif event.key() == Qt.Key.Key_Up:
-            new_pitch = min(12, self.audio_manager.pitch_shift + 1)
-            self.pitch_slider.setValue(new_pitch)
-        elif event.key() == Qt.Key.Key_Down:
-            new_pitch = max(-12, self.audio_manager.pitch_shift - 1)
-            self.pitch_slider.setValue(new_pitch)
-        elif event.key() == Qt.Key.Key_Escape:
-            self.close()
-        else:
-            super().keyPressEvent(event)
 
     def closeEvent(self, event) -> None:  # noqa: N802
         """Handle window close event."""
