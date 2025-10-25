@@ -8,6 +8,8 @@ from pathlib import Path
 from typing import Optional, Tuple
 
 import ffmpeg
+import noisereduce as nr
+import soundfile as sf
 
 
 class AudioProcessor:
@@ -64,6 +66,40 @@ class AudioProcessor:
                 print(f"Error converting to WAV: {e2}")
                 return False
 
+    def denoise_audio(self, audio_path: str) -> bool:
+        """Apply noise reduction to an audio file.
+
+        Args:
+            audio_path: Path to the audio file to denoise (will be modified in-place)
+
+        Returns:
+            bool: True if denoising was successful, False otherwise
+        """
+        try:
+            print(f"Applying noise reduction to: {os.path.basename(audio_path)}")
+
+            # Load audio
+            audio_data, sample_rate = sf.read(audio_path)
+
+            # Apply noise reduction
+            # Use stationary mode for general background noise
+            reduced_noise = nr.reduce_noise(
+                y=audio_data,
+                sr=sample_rate,
+                stationary=True,
+                prop_decrease=0.8,  # Reduce noise by 80%
+            )
+
+            # Save denoised audio back to the same file
+            sf.write(audio_path, reduced_noise, sample_rate)
+            print(f"✓ Denoised: {os.path.basename(audio_path)}")
+            return True
+
+        except Exception as e:
+            print(f"Warning: Failed to denoise {os.path.basename(audio_path)}: {e}")
+            print("Continuing with original audio...")
+            return False
+
     def separate_vocals(self, input_file: str, output_dir: str) -> Tuple[Optional[str], Optional[str]]:
         """Use vocal-remover to separate vocals from instruments.
 
@@ -82,6 +118,10 @@ class AudioProcessor:
             # Check if output already exists
             if os.path.exists(instrumental_path) and os.path.exists(vocals_path):
                 print(f"Separated files already exist: {instrumental_path} and {vocals_path}")
+                # Denoise existing files (in case they weren't denoised before)
+                print("\nApplying noise reduction to existing tracks...")
+                self.denoise_audio(instrumental_path)
+                self.denoise_audio(vocals_path)
                 return instrumental_path, vocals_path
 
             # Run vocal-remover
@@ -132,6 +172,11 @@ class AudioProcessor:
 
                 print("Could not find the separated files in any expected location")
                 return None, None
+
+            # Denoise both tracks
+            print("\nApplying noise reduction to separated tracks...")
+            self.denoise_audio(instrumental_path)
+            self.denoise_audio(vocals_path)
 
             return instrumental_path, vocals_path
         except Exception as e:
