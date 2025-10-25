@@ -27,6 +27,12 @@ The project follows a pipeline architecture with three main processing stages:
    - Displays scrolling lyrics with the active segment highlighted
    - Handles CJK (Chinese, Japanese, Korean) font rendering across platforms
 
+4. **GUI Launcher** (`src/launcher.py`): Modern graphical interface
+   - Built with PyQt6 for cross-platform desktop GUI
+   - Provides drag & drop file selection and visual option controls
+   - Uses background threading to prevent UI blocking during processing
+   - Integrates with existing processing pipeline and launches player automatically
+
 ## External Dependencies
 
 This project requires two external tools that are not managed by pip/uv:
@@ -82,6 +88,21 @@ ruff check
 ```
 
 ### Running the Application
+
+#### GUI Mode (Recommended)
+
+```bash
+# Launch the graphical user interface
+uv run main.py --gui
+```
+
+The GUI provides:
+- Drag & drop file selection for audio files (MP3, WAV, FLAC, M4A, OGG, etc.)
+- Visual controls for all options (language, pitch shift, skip flags, output directory)
+- Progress indication during processing
+- Automatic player launch when ready
+
+#### CLI Mode
 
 ```bash
 # Basic usage (processes audio, separates vocals, transcribes, then plays)

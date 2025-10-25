@@ -32,7 +32,12 @@ def main() -> int:
     vocal_remover_path = get_env_path("VOCAL_REMOVER_PATH")
 
     parser = argparse.ArgumentParser(description="Songs to Karaoke - Create karaoke versions with transcribed lyrics")
-    parser.add_argument("input_file", help="Input audio or video file")
+    parser.add_argument("input_file", nargs="?", help="Input audio or video file (optional with --gui)")
+    parser.add_argument(
+        "--gui",
+        action="store_true",
+        help="Launch graphical user interface for file selection and options",
+    )
     parser.add_argument(
         "--vocal-remover",
         dest="vocal_remover_path",
@@ -80,6 +85,23 @@ def main() -> int:
     )
 
     args = parser.parse_args()
+
+    # Launch GUI if --gui flag is set
+    if args.gui:
+        from src.launcher import run_launcher
+
+        run_launcher(
+            vocal_remover_path=args.vocal_remover_path,
+            whisper_cpp_path=whisper_cpp_path,
+            whisper_model=args.whisper_model,
+        )
+        return 0
+
+    # Validate input file is provided for CLI mode
+    if not args.input_file:
+        print("Error: input_file is required unless using --gui")
+        parser.print_help()
+        return 1
 
     # Validate pitch shift range
     if args.pitch_shift < -12 or args.pitch_shift > 12:
