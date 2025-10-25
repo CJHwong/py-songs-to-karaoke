@@ -529,17 +529,20 @@ class LauncherWindow(QMainWindow):
         self.hide()
 
         try:
-            # Launch the player
-            from src.player import KaraokePlayer
+            # Launch the Qt player
+            from src.qt_player import run_qt_player
 
             pitch_shift = self.pitch_spin.value()
             preload_pitches = self.preload_pitches_check.isChecked()
 
-            player = KaraokePlayer(pitch_shift=pitch_shift, preload_pitches=preload_pitches)
-            player.load_audio(instrumental_path, vocals_path)
-            player.load_transcription(transcription)
-            player.play()
-            player.quit()
+            # Launch Qt player (this will block until player closes)
+            run_qt_player(
+                instrumental_path,
+                vocals_path,
+                transcription,
+                pitch_shift=pitch_shift,
+                preload_pitches=preload_pitches,
+            )
 
             # Clean up temp directory
             from src.utils import cleanup_temp_dir
@@ -561,6 +564,12 @@ class LauncherWindow(QMainWindow):
         self.reset_ui()
         self.show()
 
+    def closeEvent(self, event):  # noqa: N802
+        """Handle launcher window close event."""
+        # When launcher is closed, quit the entire application
+        QApplication.instance().quit()
+        event.accept()
+
 
 def run_launcher(vocal_remover_path=None, whisper_cpp_path=None, whisper_model=None):
     """Run the GUI launcher."""
@@ -568,6 +577,9 @@ def run_launcher(vocal_remover_path=None, whisper_cpp_path=None, whisper_model=N
 
     # Set application style
     app.setStyle("Fusion")
+
+    # Don't quit when last window closes (allows returning to launcher after player closes)
+    app.setQuitOnLastWindowClosed(False)
 
     window = LauncherWindow(vocal_remover_path, whisper_cpp_path, whisper_model)
     window.show()

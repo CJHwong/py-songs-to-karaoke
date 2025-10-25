@@ -7,7 +7,7 @@ import sys
 
 # Import local modules
 from src.audio import AudioProcessor
-from src.player import KaraokePlayer
+from src.qt_player import run_qt_player
 from src.transcription import Transcription, TranscriptionProcessor
 from src.utils import (
     cleanup_temp_dir,
@@ -202,11 +202,13 @@ def main() -> int:
                 return 1
 
     # Start karaoke player
-    player = KaraokePlayer(pitch_shift=args.pitch_shift, preload_pitches=args.preload_pitches)
-    player.load_audio(instrumental_path, vocals_path)
-    player.load_transcription(transcription)
-    player.play()
-    player.quit()
+    run_qt_player(
+        instrumental_path,
+        vocals_path,
+        transcription,
+        pitch_shift=args.pitch_shift,
+        preload_pitches=args.preload_pitches,
+    )
 
     # Clean up temporary directory
     cleanup_temp_dir(temp_dir)
