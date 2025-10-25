@@ -26,6 +26,7 @@ dependencies = [
     "soundfile>=0.12.0",
     "numpy>=1.20.0",
     "pyrubberband>=0.3.0",
+    "PyQt6>=6.6.0",
 ]
 
 [dependency-groups]
