@@ -1,13 +1,10 @@
 #!/bin/bash
 
-# Load environment variables if .env file exists
-if [ -f "$(dirname "$(dirname "$0")")/.env" ]; then
-    source "$(dirname "$(dirname "$0")")/.env"
-fi
-
 # Default values
-WHISPER_CPP_PATH=${WHISPER_CPP_PATH}
-model_path="models/ggml-large-v3-turbo.bin"
+whisper_cpp_path=/Users/hoss/Workspace/_side_proj/OSS/whisper.cpp
+default_model_path_zh="models/breeze-asr-25.bin"
+default_model_path_other="models/ggml-large-v3-turbo.bin"
+model_path=""
 language="en"
 enable_chunking=false
 verbose=false
@@ -19,14 +16,14 @@ max_length=0       # Default max segment length in characters
 # Function to show usage
 show_usage() {
     echo "Usage: $0 -i <input_file> [-i <input_file2> ...] [-o <output_path>] [-l <language>] [-c] [-v]"
-    echo "  -i : Input file(s) (mp3, mp4, wav, m4a, m3u8, mov) or HTTP/HTTPS URL"
+    echo "  -i : Input file(s) (mp3, mp4, wav, m4a, m3u8, mov, webm) or HTTP/HTTPS URL"
     echo "       Can be specified multiple times for multiple input files"
     echo "  -o : Output path (default: 'whisper_output' or first input filename without extension)"
     echo "  -l : Language code (default: en)"
     echo "       Examples: en, zh, es, fr, de, ja, ko, etc."
     echo "  -c : Enable chunking mode (split audio at silences)"
     echo "  -v : Verbose mode (show more detailed output)"
-    echo "  -m : Model path (default: $model_path)"
+    echo "  -m : Model path (default: zh -> $default_model_path_zh, others -> $default_model_path_other)"
     echo "  -f : Output format (default: txt)"
     echo "       Options: txt (text), srt (subtitles), j (JSON), lrc (lyrics)"
     echo "  --max-length : Maximum segment length in characters"
@@ -47,9 +44,9 @@ log() {
 download_file() {
     local url=$1
     local output_file=$2
-
+    
     log "INFO" "Downloading $url to $output_file..."
-
+    
     if command -v curl &> /dev/null; then
         curl -L -o "$output_file" "$url"
     elif command -v wget &> /dev/null; then
@@ -58,12 +55,12 @@ download_file() {
         log "ERROR" "Neither curl nor wget is installed. Cannot download file."
         exit 1
     fi
-
+    
     if [ $? -ne 0 ]; then
         log "ERROR" "Failed to download the file"
         exit 1
     fi
-
+    
     log "INFO" "Download complete: $output_file"
 }
 
@@ -75,38 +72,38 @@ concatenate_audio_files() {
     local num_files=$((num_args - 1))
     local temp_dir=$(dirname "$output_file")
     local concat_file="$temp_dir/concat_list.txt"
-
+    
     log "INFO" "Concatenating $num_files audio files to $output_file..."
-
+    
     # Ensure output directory exists
     mkdir -p "$temp_dir"
-
+    
     # Convert each input file to WAV with same parameters and create concat list
     > "$concat_file"
     for ((i=0; i<num_files; i++)); do
         local input="${args[$i]}"
         local temp_wav="$temp_dir/temp_$(printf "%03d" $i).wav"
-
+        
         log "INFO" "Converting input file $((i+1))/$num_files: $input"
-
+        
         ffmpeg -i "$input" -ar 16000 -ac 1 -c:a pcm_s16le "$temp_wav"
-
+        
         if [ $? -ne 0 ]; then
             log "ERROR" "Failed to convert $input to WAV format"
             return 1
         fi
-
+        
         echo "file '$(basename "$temp_wav")'" >> "$concat_file"
     done
-
+    
     # Concatenate all converted files
     (cd "$temp_dir" && ffmpeg -f concat -safe 0 -i concat_list.txt -c copy "$(basename "$output_file")")
-
+    
     if [ $? -ne 0 ]; then
         log "ERROR" "Failed to concatenate audio files"
         return 1
     fi
-
+    
     log "INFO" "Successfully concatenated $num_files audio files to $output_file"
     return 0
 }
@@ -117,18 +114,18 @@ convert_audio() {
     local output=$2
     local extension="${input##*.}"
     extension=$(echo "$extension" | tr '[:upper:]' '[:lower:]')
-
+    
     log "INFO" "Converting $extension file to WAV format..."
-
+    
     local ffmpeg_cmd="ffmpeg"
-
+    
     case "$extension" in
         "m3u8")
             local temp_mp4="${output%/*}/temp_video.mp4"
             $ffmpeg_cmd -protocol_whitelist file,http,https,tcp,tls,crypto -i "$input" -c copy "$temp_mp4"
             $ffmpeg_cmd -i "$temp_mp4" -vn -ar 16000 -ac 1 -c:a pcm_s16le "$output"
             ;;
-        "mp4"|"m4a"|"mov")
+        "mp4"|"m4a"|"mov"|"webm")
             $ffmpeg_cmd -i "$input" -vn -ar 16000 -ac 1 -c:a pcm_s16le "$output"
             ;;
         "mp3")
@@ -138,16 +135,16 @@ convert_audio() {
             $ffmpeg_cmd -i "$input" -ar 16000 -ac 1 -c:a pcm_s16le "$output"
             ;;
         *)
-            log "ERROR" "Unsupported file format: $extension. Please use M3U8, MP4, MP3, M4A, MOV, or WAV"
+            log "ERROR" "Unsupported file format: $extension. Please use M3U8, MP4, MP3, M4A, MOV, WEBM, or WAV"
             exit 1
             ;;
     esac
-
+    
     if [ $? -ne 0 ]; then
         log "ERROR" "Audio conversion failed"
         exit 1
     fi
-
+    
     log "INFO" "Audio conversion complete"
 }
 
@@ -156,32 +153,32 @@ chunk_audio() {
     local input=$1
     local chunks_dir=$2
     local silence_file=$3
-
+    
     log "INFO" "Detecting silence for chunking..."
-
+    
     ffmpeg -i "$input" -af silencedetect=n=-30dB:d=3 -f null - 2>&1 | grep 'silence_end' > "$silence_file"
-
+    
     timestamps=$(grep 'silence_end:' "$silence_file" | awk '{print $5}')
-
+    
     local start_time=0
     local count=0
-
+    
     log "INFO" "Splitting audio into chunks..."
     for end_time in $timestamps; do
         local duration=$(echo "$end_time - $start_time" | bc)
         local output_chunk=$(printf "$chunks_dir/chunk_%03d.wav" $count)
-
+        
         ffmpeg -i "$input" -ss $start_time -t $duration -c copy "$output_chunk"
-
+        
         start_time=$end_time
         count=$((count + 1))
     done
-
+    
     # Handle the last chunk
     local final_chunk=$(printf "$chunks_dir/chunk_%03d.wav" $count)
-
+    
     ffmpeg -i "$input" -ss $start_time -c copy "$final_chunk"
-
+    
     log "INFO" "Created $((count + 1)) audio chunks"
 }
 
@@ -190,30 +187,30 @@ transcribe_file() {
     local input=$1
     local language=$2
     local model=$3
-
+    
     log "INFO" "Transcribing $input..."
-
+    
     local max_attempts=3
     local attempts=0
-
+    
     while [ $attempts -lt $max_attempts ]; do
         if [ -n "$initial_prompt" ]; then
-            $WHISPER_CPP_PATH/build/bin/whisper-cli -m "$model" -f "$input" -l "$language" -sns -sow -ml $max_length -o$output_format --prompt "$initial_prompt"
+            $whisper_cpp_path/build/bin/whisper-cli -m "$model" -f "$input" -l "$language" -sns -sow -ml $max_length -o$output_format --prompt "$initial_prompt"
         else
-            $WHISPER_CPP_PATH/build/bin/whisper-cli -m "$model" -f "$input" -l "$language" -sns -sow -ml $max_length -o$output_format
+            $whisper_cpp_path/build/bin/whisper-cli -m "$model" -f "$input" -l "$language" -sns -sow -ml $max_length -o$output_format
         fi
         local exit_code=$?
-
+        
         if [ $exit_code -eq 0 ]; then
             log "INFO" "Successfully transcribed $input"
             return 0
-        else
+        else 
             attempts=$((attempts + 1))
             log "WARN" "Failed to transcribe $input (attempt $attempts/$max_attempts). Retrying..."
             sleep 2
         fi
     done
-
+    
     log "ERROR" "Failed to transcribe $input after $max_attempts attempts"
     return 1
 }
@@ -234,11 +231,11 @@ merge_transcriptions() {
     local source_dir=$1
     local output_file=$2
     local extension=$(get_output_extension)
-
+    
     log "INFO" "Merging transcriptions into $output_file..."
-
+    
     > "$output_file"  # Clear previous merged output if it exists
-
+    
     for file in "$source_dir"/*.$extension; do
         if [ -f "$file" ]; then
             cat "$file" >> "$output_file"
@@ -246,7 +243,7 @@ merge_transcriptions() {
             log "INFO" "Merged $file"
         fi
     done
-
+    
     log "INFO" "Merged all transcriptions into $output_file"
 }
 
@@ -259,21 +256,21 @@ process_chunked() {
     local language=$5
     local model=$6
     local extension=$(get_output_extension)
-
+    
     # Create chunks
     chunk_audio "$input" "$chunks_dir" "$silence_file"
-
+    
     # Process each chunk
     for chunk in "$chunks_dir"/*.wav; do
         transcribe_file "$chunk" "$language" "$model"
-
+        
         # Move the output file back to our chunks directory
         local base_filename=$(basename "$chunk")
         if [ -f "$base_filename.$extension" ]; then
             mv "$base_filename.$extension" "$chunks_dir/"
         fi
     done
-
+    
     # Merge results
     merge_transcriptions "$chunks_dir" "$transcription_file"
 }
@@ -285,12 +282,12 @@ process_full() {
     local language=$3
     local model=$4
     local extension=$(get_output_extension)
-
+    
     transcribe_file "$input" "$language" "$model"
-
+    
     # Move the output file to the desired location
     local expected_output="${input}.${extension}"
-
+    
     if [ -f "$expected_output" ]; then
         mv "$expected_output" "$transcription_file"
         log "INFO" "Successfully processed complete audio file"
@@ -305,7 +302,7 @@ process_urls() {
     local urls=("$@")
     local temp_dir=$1
     local downloaded_files=()
-
+    
     for url in "${urls[@]}"; do
         url_filename=$(basename -- "$url")
         url_filename=${url_filename%%\?*}
@@ -313,7 +310,7 @@ process_urls() {
         download_file "$url" "$downloaded_file"
         downloaded_files+=("$downloaded_file")
     done
-
+    
     echo "${downloaded_files[@]}"
 }
 
@@ -355,6 +352,16 @@ while getopts "i:o:l:cm:vf:h-:" opt; do
         ?) show_usage;;
     esac
 done
+
+# Select language-specific default model if none provided
+if [ -z "$model_path" ]; then
+    language_lower=$(printf '%s' "$language" | tr '[:upper:]' '[:lower:]')
+    if [[ "$language_lower" == zh* ]]; then
+        model_path="$default_model_path_zh"
+    else
+        model_path="$default_model_path_other"
+    fi
+fi
 
 # Check if at least one input file is provided
 if [ ${#input_files[@]} -eq 0 ]; then
@@ -414,7 +421,7 @@ else
 fi
 
 # Full model path
-full_model_path="$WHISPER_CPP_PATH/$model_path"
+full_model_path="$whisper_cpp_path/$model_path"
 
 # Process the audio file based on user selection
 if [ "$enable_chunking" = true ]; then

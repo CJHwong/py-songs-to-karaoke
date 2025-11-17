@@ -429,7 +429,7 @@ class LauncherWindow(QMainWindow):
             self,
             "Select Audio File",
             "",
-            "Audio Files (*.mp3 *.wav *.flac *.m4a *.ogg *.aac *.opus);;All Files (*)",
+            "Audio Files (*.mp3 *.wav *.flac *.m4a *.ogg *.aac *.opus *.webm);;All Files (*)",
         )
         if file_path:
             self.on_file_selected(file_path)
