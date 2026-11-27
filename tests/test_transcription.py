@@ -5,7 +5,6 @@ Test cases for transcription.py module
 
 import json
 import unittest.mock as mock
-from io import StringIO
 
 import pytest
 
@@ -250,227 +249,161 @@ This is segment two
         assert result[0]["active"] is False  # Not active because time is before segment
 
 
+class _FakeSegment:
+    """Minimal stand-in for a pywhispercpp segment."""
+
+    def __init__(self, t0: int, t1: int, text: str) -> None:
+        self.t0 = t0
+        self.t1 = t1
+        self.text = text
+
+
+class _FakeModel:
+    """Minimal stand-in for pywhispercpp's Model."""
+
+    instances = []
+
+    def __init__(self, model_path, **kwargs) -> None:
+        self.model_path = model_path
+        self.kwargs = kwargs
+        self.transcribe_calls = []
+        _FakeModel.instances.append(self)
+
+    def transcribe(self, audio, **kwargs):
+        self.transcribe_calls.append((audio, kwargs))
+        return [_FakeSegment(0, 250, " Hello world "), _FakeSegment(250, 500, "Second line")]
+
+
 class TestTranscriptionProcessor:
-    """Test cases for the TranscriptionProcessor class"""
+    """Test cases for the pywhispercpp-backed TranscriptionProcessor."""
+
+    @pytest.fixture(autouse=True)
+    def reset_fake_model(self):
+        _FakeModel.instances = []
+        yield
 
     @pytest.fixture
-    def transcription_processor(self):
-        """Create a sample TranscriptionProcessor for testing"""
-        return TranscriptionProcessor(whisper_sh_path="/path/to/whisper.sh", model_name="models/test-model.bin")
+    def patch_model(self, monkeypatch):
+        monkeypatch.setattr("transcription.Model", _FakeModel)
+        return _FakeModel
 
-    @mock.patch("subprocess.Popen")
-    @mock.patch("os.path.isfile")
-    @mock.patch("os.makedirs")
-    @mock.patch("os.path.exists")
-    @mock.patch("os.listdir")
-    def test_transcribe_success(
-        self, mock_listdir, mock_exists, mock_makedirs, mock_isfile, mock_popen, transcription_processor
-    ):
-        """Test successful transcription process"""
-        # Setup
-        audio_path = "/path/to/audio.wav"
-        output_dir = "/output/dir"
+    def test_transcribe_success(self, tmp_path, patch_model):
+        audio_path = tmp_path / "audio.wav"
+        audio_path.write_bytes(b"fake audio")
+        output_dir = tmp_path / "output"
 
-        # Mock file existence checks
-        mock_isfile.return_value = True
-        mock_exists.side_effect = lambda path: path.endswith("transcription.srt")
+        processor = TranscriptionProcessor("tiny.en")
+        result = processor.transcribe(str(audio_path), language="en", output_dir=str(output_dir))
 
-        # Mock subprocess
-        process_mock = mock.MagicMock()
-        process_mock.stdout = StringIO("Transcription output\n")
-        process_mock.wait.return_value = 0
-        process_mock.stderr = StringIO("")
-        mock_popen.return_value = process_mock
+        assert result is not None
+        assert result.segments == [
+            {"start": 0.0, "end": 2.5, "text": "Hello world"},
+            {"start": 2.5, "end": 5.0, "text": "Second line"},
+        ]
 
-        # Mock the Transcription.load_from_srt method
-        load_from_srt_mock = mock.MagicMock()
-        with mock.patch("transcription.Transcription.load_from_srt", load_from_srt_mock) as mock_load:
-            # Set the mock to return the Transcription instance
-            mock_load.return_value = mock.MagicMock()
+        srt_path = output_dir / "transcription.srt"
+        assert srt_path.exists()
+        srt_text = srt_path.read_text(encoding="utf-8")
+        assert "00:00:00,000 --> 00:00:02,500" in srt_text
+        assert "00:00:02,500 --> 00:00:05,000" in srt_text
+        assert "Hello world" in srt_text
 
-            # Execute
-            result = transcription_processor.transcribe(audio_path=audio_path, language="en", output_dir=output_dir)
+        assert len(_FakeModel.instances) == 1
+        _, kwargs = _FakeModel.instances[0].transcribe_calls[0]
+        assert kwargs["language"] == "en"
+        assert kwargs["max_len"] == 60
+        assert kwargs["split_on_word"] is True
+        assert kwargs["initial_prompt"]
 
-            # Assert
-            assert result is not None
-            mock_popen.assert_called_once()
-            mock_load.assert_called_once()
+    def test_transcribe_chinese_uses_short_segments(self, tmp_path, patch_model):
+        audio_path = tmp_path / "audio.wav"
+        audio_path.write_bytes(b"fake audio")
 
-    @mock.patch("subprocess.Popen")
-    @mock.patch("os.path.isfile")
-    def test_transcribe_whisper_sh_not_found(self, mock_isfile, mock_popen, transcription_processor):
-        """Test transcription when whisper.sh script is not found"""
-        # Setup
-        mock_isfile.return_value = False
+        processor = TranscriptionProcessor("tiny")
+        result = processor.transcribe(str(audio_path), language="zh", output_dir=str(tmp_path))
 
-        # Execute
-        result = transcription_processor.transcribe(audio_path="/path/to/audio.wav", language="en")
+        assert result is not None
+        _, kwargs = _FakeModel.instances[0].transcribe_calls[0]
+        assert kwargs["language"] == "zh"
+        assert kwargs["max_len"] == 16
 
-        # Assert
+    def test_unsupported_language_falls_back_to_english(self, tmp_path, patch_model):
+        audio_path = tmp_path / "audio.wav"
+        audio_path.write_bytes(b"fake audio")
+
+        processor = TranscriptionProcessor("tiny.en")
+        result = processor.transcribe(str(audio_path), language="fr", output_dir=str(tmp_path))
+
+        assert result is not None
+        _, kwargs = _FakeModel.instances[0].transcribe_calls[0]
+        assert kwargs["language"] == "en"
+
+    def test_missing_audio_returns_none(self, tmp_path, patch_model):
+        processor = TranscriptionProcessor("tiny.en")
+        result = processor.transcribe(str(tmp_path / "missing.wav"), language="en")
+
         assert result is None
-        mock_popen.assert_not_called()
+        assert _FakeModel.instances == []
 
-    @mock.patch("subprocess.Popen")
-    @mock.patch("os.path.isfile")
-    @mock.patch("os.makedirs")
-    def test_transcribe_process_error(self, mock_makedirs, mock_isfile, mock_popen, transcription_processor):
-        """Test transcription with process execution error"""
-        # Setup
-        mock_isfile.return_value = True
+    def test_model_error_returns_none(self, tmp_path, monkeypatch):
+        audio_path = tmp_path / "audio.wav"
+        audio_path.write_bytes(b"fake audio")
 
-        # Mock subprocess with error
-        process_mock = mock.MagicMock()
-        process_mock.stdout = StringIO("Transcription output\n")
-        process_mock.wait.return_value = 1  # Error code
-        process_mock.stderr = StringIO("Error")
-        mock_popen.return_value = process_mock
+        def broken_model(*args, **kwargs):
+            raise RuntimeError("model failed to load")
 
-        # Execute
-        result = transcription_processor.transcribe(audio_path="/path/to/audio.wav", language="en")
-
-        # Assert
-        assert result is None
-        mock_popen.assert_called_once()
-
-    @mock.patch("subprocess.Popen")
-    @mock.patch("os.path.isfile")
-    @mock.patch("os.makedirs")
-    @mock.patch("os.path.exists")
-    @mock.patch("os.listdir")
-    def test_transcribe_srt_not_found_fallback(
-        self, mock_listdir, mock_exists, mock_makedirs, mock_isfile, mock_popen, transcription_processor
-    ):
-        """Test transcription with fallback to find SRT file"""
-        # Setup
-        # First check for transcription.srt fails, then finds an alternative SRT file
-        mock_exists.side_effect = lambda path: not path.endswith("transcription.srt")
-        mock_listdir.return_value = ["alternative.srt"]
-
-        # Mock subprocess
-        process_mock = mock.MagicMock()
-        process_mock.stdout = StringIO("Transcription output\n")
-        process_mock.wait.return_value = 0
-        process_mock.stderr = StringIO("")
-        mock_popen.return_value = process_mock
-
-        mock_isfile.return_value = True
-
-        # Mock the Transcription.load_from_srt method
-        load_from_srt_mock = mock.MagicMock()
-        with mock.patch("transcription.Transcription.load_from_srt", load_from_srt_mock) as mock_load:
-            # Set the mock to return the Transcription instance
-            mock_load.return_value = mock.MagicMock()
-
-            # Execute
-            result = transcription_processor.transcribe(audio_path="/path/to/audio.wav", language="en")
-
-            # Assert
-            assert result is not None
-            # Check it was called with the alternative SRT file
-            assert "alternative.srt" in mock_load.call_args[0][0]
-
-    @mock.patch("subprocess.Popen")
-    @mock.patch("os.path.isfile")
-    @mock.patch("os.makedirs")
-    @mock.patch("os.path.exists")
-    @mock.patch("os.listdir")
-    def test_transcribe_no_srt_found(
-        self, mock_listdir, mock_exists, mock_makedirs, mock_isfile, mock_popen, transcription_processor
-    ):
-        """Test transcription when no SRT file is found"""
-        # Setup
-        mock_isfile.return_value = True
-        mock_exists.return_value = False  # No transcription.srt
-        mock_listdir.return_value = []  # No alternative SRT files
-
-        # Mock subprocess
-        process_mock = mock.MagicMock()
-        process_mock.stdout = StringIO("Transcription output\n")
-        process_mock.wait.return_value = 0
-        process_mock.stderr = StringIO("")
-        mock_popen.return_value = process_mock
-
-        # Execute
-        result = transcription_processor.transcribe(audio_path="/path/to/audio.wav", language="en")
-
-        # Assert
-        assert result is None
-        mock_popen.assert_called_once()
-
-    @mock.patch("subprocess.Popen")
-    @mock.patch("os.path.isfile")
-    @mock.patch("os.makedirs")
-    def test_transcribe_unsupported_language(self, mock_makedirs, mock_isfile, mock_popen, transcription_processor):
-        """Test transcription with unsupported language"""
-        # Setup
-        mock_isfile.return_value = True
-
-        # Mock subprocess
-        process_mock = mock.MagicMock()
-        process_mock.stdout = StringIO("Transcription output\n")
-        process_mock.wait.return_value = 0
-        process_mock.stderr = StringIO("")
-        mock_popen.return_value = process_mock
-
-        # Set up load_from_srt mock
-        load_from_srt_mock = mock.MagicMock(return_value=mock.MagicMock())
-
-        with mock.patch("os.path.exists", return_value=True), mock.patch(
-            "transcription.Transcription.load_from_srt", load_from_srt_mock
-        ):
-            # Execute - use unsupported language "fr"
-            transcription_processor.transcribe(
-                audio_path="/path/to/audio.wav",
-                language="fr",  # Unsupported language
-            )
-
-            # Check that the command was run with "en" instead
-            cmd_str = " ".join(arg for arg in mock_popen.call_args[0][0])
-            assert " -l en " in cmd_str
-
-    @mock.patch("subprocess.Popen")
-    @mock.patch("os.path.isfile")
-    @mock.patch("os.makedirs")
-    def test_transcribe_with_exception(self, mock_makedirs, mock_isfile, mock_popen, transcription_processor):
-        """Test transcription with general exception"""
-        # Setup
-        mock_isfile.return_value = True
-        mock_popen.side_effect = ValueError("Unexpected error")
-
-        # Execute and Assert
-        result = transcription_processor.transcribe(audio_path="/path/to/audio.wav", language="en")
+        monkeypatch.setattr("transcription.Model", broken_model)
+        processor = TranscriptionProcessor("tiny.en")
+        result = processor.transcribe(str(audio_path), language="en", output_dir=str(tmp_path))
 
         assert result is None
 
-    @mock.patch("subprocess.Popen")
-    @mock.patch("os.path.isfile")
-    @mock.patch("os.makedirs")
-    @mock.patch("os.path.exists")
-    def test_transcribe_with_whisper_cpp_path(
-        self, mock_exists, mock_makedirs, mock_isfile, mock_popen, transcription_processor
-    ):
-        """Test transcription with whisper_cpp_path set"""
-        # Setup
-        mock_isfile.return_value = True
-        mock_exists.return_value = True
+    def test_missing_pywhispercpp_returns_none(self, tmp_path, monkeypatch):
+        audio_path = tmp_path / "audio.wav"
+        audio_path.write_bytes(b"fake audio")
 
-        # Set whisper_cpp_path
-        transcription_processor.whisper_cpp_path = "/path/to/whisper-cpp"
+        monkeypatch.setattr("transcription.Model", None)
+        processor = TranscriptionProcessor("tiny.en")
+        result = processor.transcribe(str(audio_path), language="en")
 
-        # Mock subprocess
-        process_mock = mock.MagicMock()
-        process_mock.stdout = StringIO("Transcription output\n")
-        process_mock.wait.return_value = 0
-        process_mock.stderr = StringIO("")
-        mock_popen.return_value = process_mock
+        assert result is None
 
-        # Mock os.environ to verify it's being set
-        with mock.patch("transcription.Transcription.load_from_srt", return_value=mock.MagicMock()), mock.patch.dict(
-            "os.environ", {}, clear=True
-        ) as mock_environ:
-            # Execute
-            transcription_processor.transcribe(audio_path="/path/to/audio.wav", language="en")
+    def test_absolute_model_path_is_used(self, tmp_path, monkeypatch):
+        audio_path = tmp_path / "audio.wav"
+        audio_path.write_bytes(b"fake audio")
+        model_path = tmp_path / "custom-model.bin"
+        model_path.write_bytes(b"fake model")
 
-            # Assert whisper_cpp_path was set in environment
-            assert "WHISPER_CPP_PATH" in mock_environ
-            assert mock_environ["WHISPER_CPP_PATH"] == "/path/to/whisper-cpp"
+        monkeypatch.setattr("transcription.Model", _FakeModel)
+        processor = TranscriptionProcessor(str(model_path))
+        processor.transcribe(str(audio_path), language="en", output_dir=str(tmp_path))
+
+        assert _FakeModel.instances[0].model_path == str(model_path)
+
+    def test_model_dir_resolves_local_file(self, tmp_path, monkeypatch):
+        audio_path = tmp_path / "audio.wav"
+        audio_path.write_bytes(b"fake audio")
+        model_dir = tmp_path / "models"
+        model_dir.mkdir()
+        (model_dir / "ggml-tiny.en.bin").write_bytes(b"fake model")
+
+        monkeypatch.setattr("transcription.Model", _FakeModel)
+        processor = TranscriptionProcessor("tiny.en", model_dir=str(model_dir))
+        processor.transcribe(str(audio_path), language="en", output_dir=str(tmp_path))
+
+        assert _FakeModel.instances[0].model_path == str(model_dir / "ggml-tiny.en.bin")
+
+    def test_missing_absolute_model_returns_none(self, tmp_path, monkeypatch):
+        audio_path = tmp_path / "audio.wav"
+        audio_path.write_bytes(b"fake audio")
+
+        monkeypatch.setattr("transcription.Model", _FakeModel)
+        processor = TranscriptionProcessor(str(tmp_path / "nope.bin"))
+        result = processor.transcribe(str(audio_path), language="en", output_dir=str(tmp_path))
+
+        assert result is None
+
+    def test_format_timestamp(self):
+        assert TranscriptionProcessor._format_timestamp(0) == "00:00:00,000"
+        assert TranscriptionProcessor._format_timestamp(2.5) == "00:00:02,500"
+        assert TranscriptionProcessor._format_timestamp(3661.25) == "01:01:01,250"

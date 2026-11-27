@@ -7,7 +7,7 @@ A Python tool to create karaoke versions of songs with time-synchronized lyrics.
 Songs to Karaoke is a tool that can:
 
 - Separate vocals from instrumental tracks using advanced AI models
-- Transcribe lyrics from songs using whisper.cpp for speech recognition
+- Transcribe lyrics from songs using pywhispercpp for speech recognition
 - Display a karaoke-style playback with time-synced lyrics
 - Support both English and Chinese lyrics
 
@@ -25,7 +25,6 @@ Songs to Karaoke is a tool that can:
 
 - Python 3.8 or higher
 - FFmpeg
-- [whisper.cpp](https://github.com/ggerganov/whisper.cpp) - for speech recognition
 - [vocal-remover](https://github.com/tsurumeso/vocal-remover) - for separating vocals and instrumentals
 - [Rubber Band Library](https://breakfastquay.com/rubberband/) - for pitch shifting (installed automatically with pyrubberband)
 
@@ -46,14 +45,15 @@ Songs to Karaoke is a tool that can:
 
 3. Install external dependencies:
    - Install [FFmpeg](https://ffmpeg.org/download.html)
-   - Clone and build [whisper.cpp](https://github.com/ggerganov/whisper.cpp) following its installation instructions
    - Clone and set up [vocal-remover](https://github.com/tsurumeso/vocal-remover) following its installation instructions
+
+   `pywhispercpp` installs with `uv sync`. It downloads the whisper model on first use.
 
 4. Configure environment:
 
    ```bash
    cp .env.example .env
-   # Edit .env to set up your whisper.cpp and vocal-remover paths
+   # Edit .env to set the vocal-remover path
    ```
 
 ## Configuration
@@ -61,12 +61,13 @@ Songs to Karaoke is a tool that can:
 Edit the `.env` file to set the paths to your installations:
 
 ```plain
-# Path to whisper.cpp installation directory
-WHISPER_CPP_PATH=~/path/to/whisper.cpp
-
 # Path to vocal-remover installation directory
 VOCAL_REMOVER_PATH=~/path/to/vocal-remover
 ```
+
+Whisper models come from pywhispercpp. It downloads them to
+`~/Library/Application Support/pywhispercpp/models/` on first use.
+Pass `--whisper-model` to select a model name or an absolute `.bin` path.
 
 ## Usage
 
@@ -80,7 +81,7 @@ This will:
 
 1. Convert the audio file to WAV format
 2. Separate vocals from instrumentals using vocal-remover
-3. Transcribe the lyrics using whisper.cpp
+3. Transcribe the lyrics using pywhispercpp
 4. Launch a karaoke player with time-synced lyrics
 
 ### Advanced Options
@@ -92,7 +93,7 @@ uv run main.py your_song_file.mp3 --language zh --output your_output_dir
 Available options:
 
 - `--vocal-remover PATH`: Path to vocal-remover directory
-- `--whisper-model PATH`: Path to whisper model (default: models/ggml-large-v3-turbo.bin)
+- `--whisper-model NAME`: pywhispercpp model name or absolute .bin path (default: large-v3-turbo)
 - `--language {en,zh}`: Language code for transcription (en=English, zh=Chinese)
 - `--output DIR`: Output directory for generated files
 - `--pitch N`: Initial pitch shift in semitones (range: -12 to +12, positive = higher, negative = lower)
@@ -130,9 +131,9 @@ The karaoke player includes pitch shifting to help you sing along in your vocal 
    - The WAV file is processed by vocal-remover to separate vocals and instrumentals
 
 2. **Transcription**:
-   - The vocals track is sent to whisper.cpp for transcription
+   - The vocals track is transcribed in-process by pywhispercpp
    - A language-specific prompt helps whisper generate better lyrics
-   - The SRT file output is parsed into a structured JSON format
+   - Segments are written to an SRT file and returned as structured data
 
 3. **Karaoke Playback**:
    - The instrumental track is played by default
@@ -157,7 +158,7 @@ During playback, you can use the following keyboard controls:
 - `src/transcription.py`: Lyrics transcription and processing
 - `src/player.py`: Karaoke player implementation
 - `src/utils.py`: Utility functions
-- `scripts/whisper.sh`: Shell script to interface with whisper.cpp
+- `scripts/whisper.sh`: Legacy whisper.cpp wrapper, no longer wired
 
 ## Development
 
@@ -181,7 +182,7 @@ pytest --cov=src
 
 ## Troubleshooting
 
-- **No transcription generated**: Ensure whisper.cpp is properly built and the path is correctly set in `.env`
+- **No transcription generated**: Ensure `pywhispercpp` is installed and the model name or `.bin` path is correct
 - **Vocal separation not working**: Check that vocal-remover is properly set up and the path is correct in `.env`
 - **Font rendering issues**: The application tries to find suitable fonts for CJK characters; you might need to install additional fonts
 
@@ -195,6 +196,6 @@ This project is licensed under the MIT License - see the LICENSE file for detail
 
 ## Acknowledgements
 
-- [whisper.cpp](https://github.com/ggerganov/whisper.cpp) for providing the speech recognition capability
+- [pywhispercpp](https://github.com/absadiki/pywhispercpp) and [whisper.cpp](https://github.com/ggerganov/whisper.cpp) for providing the speech recognition capability
 - [vocal-remover](https://github.com/tsurumeso/vocal-remover) for the vocal separation algorithm
 - [pygame](https://www.pygame.org/) for the audio playback and UI

@@ -17,8 +17,7 @@ from src.utils import (
 )
 
 # Default constants
-DEFAULT_WHISPER_MODEL = "models/ggml-large-v2.bin"  # Have best results for both English and Chinese
-DEFAULT_WHISPER_SH_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "scripts", "whisper.sh")
+DEFAULT_WHISPER_MODEL = "large-v3-turbo"  # pywhispercpp model name or absolute .bin path
 
 
 def main() -> int:
@@ -28,7 +27,6 @@ def main() -> int:
         int: Exit code (0 for success, 1 for failure)
     """
     # Load environment variables
-    whisper_cpp_path = get_env_path("WHISPER_CPP_PATH")
     vocal_remover_path = get_env_path("VOCAL_REMOVER_PATH")
 
     parser = argparse.ArgumentParser(description="Songs to Karaoke - Create karaoke versions with transcribed lyrics")
@@ -48,7 +46,7 @@ def main() -> int:
         "--whisper-model",
         dest="whisper_model",
         default=DEFAULT_WHISPER_MODEL,
-        help=f"Whisper model name (default: {DEFAULT_WHISPER_MODEL})",
+        help=f"pywhispercpp model name or absolute .bin path (default: {DEFAULT_WHISPER_MODEL})",
     )
     parser.add_argument(
         "--language",
@@ -92,7 +90,6 @@ def main() -> int:
 
         run_launcher(
             vocal_remover_path=args.vocal_remover_path,
-            whisper_cpp_path=whisper_cpp_path,
             whisper_model=args.whisper_model,
         )
         return 0
@@ -172,11 +169,7 @@ def main() -> int:
                 except Exception as e:
                     print(f"Warning: Failed to remove old whisper output directory: {e}")
 
-            transcription_processor = TranscriptionProcessor(
-                DEFAULT_WHISPER_SH_PATH,
-                args.whisper_model,
-                whisper_cpp_path=whisper_cpp_path,
-            )
+            transcription_processor = TranscriptionProcessor(args.whisper_model)
             transcription_audio = vocals_path if vocals_path else wav_path
             print(f"Using audio for transcription: {transcription_audio}")
 

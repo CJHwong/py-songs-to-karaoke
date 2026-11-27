@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Songs to Karaoke is a Python tool that creates karaoke versions of songs with time-synchronized lyrics. It uses AI models for vocal separation (vocal-remover) and speech recognition (whisper.cpp) to automatically generate karaoke tracks with synchronized lyrics.
+Songs to Karaoke is a Python tool that creates karaoke versions of songs with time-synchronized lyrics. It uses AI models for vocal separation (vocal-remover) and speech recognition (pywhispercpp) to automatically generate karaoke tracks with synchronized lyrics.
 
 ## Core Architecture
 
@@ -16,9 +16,9 @@ The project follows a pipeline architecture with three main processing stages:
    - Falls back to standard quality (16kHz) if high-quality conversion fails
 
 2. **Transcription** (`src/transcription.py`): Manages lyrics transcription with timing
-   - Interfaces with whisper.cpp via `scripts/whisper.sh` shell script
+   - Runs pywhispercpp in-process with a GGML model name or an absolute `.bin` path
    - Uses language-specific prompts and max-length settings (16 chars for Chinese, 60 for English)
-   - Parses SRT subtitle output into structured JSON with start/end timestamps
+   - Writes `transcription.srt` for compatibility and builds `segments` with start/end timestamps
    - The `Transcription` class provides segment retrieval with context (before/after segments)
 
 3. **Audio Manager** (`src/audio_manager.py`): Audio playback engine
@@ -46,12 +46,11 @@ The project follows a pipeline architecture with three main processing stages:
 
 ## External Dependencies
 
-This project requires two external tools that are not managed by pip/uv:
+This project uses one external tool that is not managed by pip/uv:
 
-- **whisper.cpp**: Speech recognition engine. Path configured via `WHISPER_CPP_PATH` env var
 - **vocal-remover**: AI-based vocal separation. Path configured via `VOCAL_REMOVER_PATH` env var
 
-Both paths are loaded from `.env` file by `src/utils.py:get_env_path()`. The project will fail gracefully if these paths are not set or invalid.
+Speech recognition runs in-process through `pywhispercpp`, which `uv sync` installs. The model is a pywhispercpp name or an absolute `.bin` path. The vocal-remover path is loaded from `.env` by `src/utils.py:get_env_path()`. The project fails gracefully if it is missing or invalid.
 
 ## Development Commands
 
@@ -66,7 +65,7 @@ pre-commit install
 
 # Configure external tools
 cp .env.example .env
-# Edit .env to set WHISPER_CPP_PATH and VOCAL_REMOVER_PATH
+# Edit .env to set VOCAL_REMOVER_PATH
 ```
 
 ### Testing
@@ -152,13 +151,15 @@ The `Transcription` class uses segment-based time indexing:
 - `get_segments_around_time(time, before=2, after=2)` provides context segments for scrolling display
 - Segments include `start`, `end`, `text`, `active` (boolean), and `index` (position)
 
-### Whisper Shell Script Integration (scripts/whisper.sh)
+### Speech Recognition (src/transcription.py)
 
-The shell script acts as a wrapper around whisper.cpp:
-- Accepts multiple input files and concatenates them if needed
-- Supports HTTP/HTTPS URL downloads
-- Enables optional audio chunking at silences for better transcription accuracy
-- Exports `WHISPER_CPP_PATH` environment variable before invoking whisper.cpp
+`TranscriptionProcessor` runs pywhispercpp in-process:
+- Accepts a pywhispercpp model name or an absolute `.bin` path
+- Applies language prompts and max segment length (16 chars for Chinese, 60 for English)
+- Converts segments (`t0`, `t1` in centiseconds) to seconds
+- Writes `transcription.srt` for compatibility and returns the `Transcription` object
+
+`scripts/whisper.sh` is the legacy whisper.cpp wrapper. It is no longer wired into the pipeline.
 
 ### Player Controls (src/qt_player.py)
 
@@ -240,10 +241,10 @@ This separation allows for:
 
 Tests use pytest with unittest.mock for external dependencies:
 - `test_audio.py`: Mocks ffmpeg and subprocess calls to vocal-remover
-- `test_transcription.py`: Mocks whisper.sh subprocess and SRT file I/O
+- `test_transcription.py`: Mocks the pywhispercpp `Model` and covers SRT output
 - `test_utils.py`: Tests utility functions with temporary directories
 
-When adding new features, mock external processes (ffmpeg, vocal-remover, whisper.cpp) to avoid requiring these tools in CI/test environments.
+When adding new features, mock the pywhispercpp `Model` and external processes (ffmpeg, vocal-remover) to avoid requiring these tools in CI/test environments.
 
 ## Common Patterns
 

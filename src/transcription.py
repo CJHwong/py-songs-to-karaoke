@@ -4,8 +4,12 @@
 import json
 import os
 import re
-import subprocess
 from typing import Any, Dict, List, Optional, Self
+
+try:
+    from pywhispercpp.model import Model
+except ImportError:  # pragma: no cover - only when the optional import is missing
+    Model = None
 
 
 class Transcription:
@@ -171,135 +175,129 @@ class Transcription:
 
 
 class TranscriptionProcessor:
-    """Class to handle transcription of audio using whisper.sh script."""
+    """Transcribe audio in-process with pywhispercpp."""
 
-    def __init__(
-        self,
-        whisper_sh_path: str,
-        model_name: str,
-        whisper_cpp_path: Optional[str] = None,
-    ) -> None:
+    SUPPORTED_LANGUAGES = ("en", "zh")
+
+    # Language-specific prompts and max segment length, carried over from whisper.sh.
+    PROMPTS = {
+        "en": "This is a song transcription. Lyrics should be poetic and structured.",
+        "zh": "這是歌曲轉錄，歌詞應該具有詩意和結構性。",
+    }
+    MAX_LENGTH = {"en": 60, "zh": 16}
+
+    def __init__(self, model_name: str, model_dir: Optional[str] = None) -> None:
         """Initialize the transcription processor.
 
         Args:
-            whisper_sh_path: Path to whisper.sh script
-            model_name: Name of the whisper model to use
-            whisper_cpp_path: Optional path to whisper.cpp directory
+            model_name: pywhispercpp model name (for example "large-v3-turbo") or
+                an absolute path to a GGML .bin file.
+            model_dir: Optional directory used to resolve a local model file.
         """
-        self.whisper_sh_path = whisper_sh_path
         self.model_name = model_name
-        self.whisper_cpp_path = whisper_cpp_path
+        self.model_dir = model_dir
+
+    def _resolve_model_path(self) -> str:
+        """Resolve a local model file when one exists, else return the model name."""
+        if os.path.isabs(self.model_name):
+            if not os.path.exists(self.model_name):
+                raise FileNotFoundError(f"Model file not found: {self.model_name}")
+            return self.model_name
+
+        if self.model_dir:
+            candidates = [
+                os.path.join(self.model_dir, self.model_name),
+                os.path.join(self.model_dir, f"ggml-{self.model_name}.bin"),
+            ]
+            for candidate in candidates:
+                if os.path.exists(candidate):
+                    return candidate
+
+        # pywhispercpp downloads a named model on first use.
+        return self.model_name
+
+    @staticmethod
+    def _format_timestamp(seconds: float) -> str:
+        """Format seconds as an SRT timestamp (HH:MM:SS,mmm)."""
+        total_ms = max(0, int(round(seconds * 1000)))
+        hours, remainder = divmod(total_ms, 3_600_000)
+        minutes, remainder = divmod(remainder, 60_000)
+        secs, millis = divmod(remainder, 1000)
+        return f"{hours:02d}:{minutes:02d}:{secs:02d},{millis:03d}"
+
+    @classmethod
+    def _write_srt(cls, segments: List[Dict[str, Any]], srt_path: str) -> None:
+        """Write segments as an SRT file in the whisper-cli format."""
+        blocks = []
+        for index, segment in enumerate(segments, start=1):
+            blocks.append(
+                f"{index}\n"
+                f"{cls._format_timestamp(segment['start'])} --> {cls._format_timestamp(segment['end'])}\n"
+                f"{segment['text']}\n"
+            )
+        with open(srt_path, "w", encoding="utf-8") as handle:
+            handle.write("\n".join(blocks))
 
     def transcribe(
         self, audio_path: str, language: str = "en", output_dir: Optional[str] = None
     ) -> Optional[Transcription]:
-        """Transcribe audio file using whisper.sh.
+        """Transcribe an audio file with pywhispercpp.
 
         Args:
-            audio_path: Path to the audio file to transcribe
-            language: Language code (en, zh)
-            output_dir: Optional directory to save the transcription files
+            audio_path: Path to the audio file to transcribe.
+            language: Language code (en, zh).
+            output_dir: Optional directory to save the SRT file.
 
         Returns:
-            Transcription object if successful, None otherwise
+            Transcription object if successful, None otherwise.
         """
-        if not self.whisper_sh_path or not os.path.isfile(self.whisper_sh_path):
-            print(f"Error: whisper.sh script not found at {self.whisper_sh_path}")
+        if Model is None:
+            print("Error: pywhispercpp is not installed. Run: pip install pywhispercpp")
             return None
 
-        # Validate language is supported
-        if language not in ["en", "zh"]:
-            print(f"Error: Language '{language}' not supported. Only 'en' (English) and 'zh' (Chinese) are supported.")
+        if not os.path.exists(audio_path):
+            print(f"Error: audio file not found at {audio_path}")
+            return None
+
+        if language not in self.SUPPORTED_LANGUAGES:
+            print(f"Error: Language '{language}' not supported. Only 'en' and 'zh' are supported.")
             print("Defaulting to English (en)")
             language = "en"
 
-        # Language-specific prompts
-        prompts = {
-            "en": "This is a song transcription. Lyrics should be poetic and structured.",
-            "zh": "這是歌曲轉錄，歌詞應該具有詩意和結構性。",
-        }
-
-        # Select prompt based on language
-        current_prompt = prompts.get(language, prompts["en"])
+        if not output_dir:
+            output_dir = os.path.join(os.path.dirname(audio_path), "whisper_output")
+        os.makedirs(output_dir, exist_ok=True)
 
         try:
+            model_path = self._resolve_model_path()
+            print(f"Loading model: {model_path}")
+            model = Model(model_path, print_progress=False, print_realtime=False)
+
             print(f"Transcribing audio: {audio_path}")
-            if not output_dir:
-                output_dir = os.path.join(os.path.dirname(audio_path), "whisper_output")
-
-            # Ensure output directory exists
-            os.makedirs(output_dir, exist_ok=True)
-
-            # Language-specific max length based on empirical testing
-            max_length = "16" if language == "zh" else "60"
-
-            # Run whisper.sh script
-            cmd = [
-                "bash",
-                self.whisper_sh_path,
-                "-m",
-                self.model_name,
-                "-i",
-                audio_path,
-                "-o",
-                output_dir,
-                "-l",
-                language,
-                "--prompt",
-                current_prompt,
-                "-f",
-                "srt",
-                "--max-length",
-                max_length,  # Different length for better readability based on language
-            ]
-
-            if self.whisper_cpp_path:
-                # Export WHISPER_CPP_PATH for the shell script
-                os.environ["WHISPER_CPP_PATH"] = self.whisper_cpp_path
-
-            print(f"Running command: {' '.join(cmd)}")
-
-            # Use subprocess with real-time output display
-            process = subprocess.Popen(
-                cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                bufsize=1,  # Line buffered
+            raw_segments = model.transcribe(
+                str(audio_path),
+                language=language,
+                initial_prompt=self.PROMPTS[language],
+                max_len=self.MAX_LENGTH[language],
+                split_on_word=True,
             )
 
-            # Display stdout in real-time
-            print("\n--- Transcription process output ---")
-            for line in process.stdout:
-                print(line.strip())
+            segments = [
+                {
+                    "start": segment.t0 / 100.0,
+                    "end": segment.t1 / 100.0,
+                    "text": (segment.text or "").strip(),
+                }
+                for segment in raw_segments
+            ]
 
-            # Wait for process to complete and get return code
-            return_code = process.wait()
-
-            # Get any remaining stderr
-            stderr = process.stderr.read()
-
-            print("--- End of transcription output ---\n")
-
-            if return_code != 0:
-                print(f"Error transcribing audio: {stderr}")
-                return None
-
-            # Find the SRT file created by whisper
-            transcription_srt = os.path.join(output_dir, "transcription.srt")
-            if not os.path.exists(transcription_srt):
-                # Look for any .srt file
-                srt_files = [f for f in os.listdir(output_dir) if f.endswith(".srt")]
-                if srt_files:
-                    transcription_srt = os.path.join(output_dir, srt_files[0])
-                else:
-                    print("Error: No SRT file found in output directory")
-                    return None
-
-            # Parse the SRT file
             transcription = Transcription()
-            return transcription.load_from_srt(transcription_srt)
+            transcription.segments = segments
 
+            srt_path = os.path.join(output_dir, "transcription.srt")
+            self._write_srt(segments, srt_path)
+            print(f"Transcribed {len(segments)} segments. SRT saved to {srt_path}")
+            return transcription
         except Exception as e:
             print(f"Error in transcription process: {e}")
             return None

@@ -123,11 +123,7 @@ class ProcessingThread(QThread):
                         self.progress.emit(f"Warning: Failed to remove old whisper output: {e}")
 
                 self.progress.emit("Transcribing lyrics (this may take a while)...")
-                transcription_processor = TranscriptionProcessor(
-                    os.path.join(os.path.dirname(os.path.dirname(__file__)), "scripts", "whisper.sh"),
-                    self.whisper_model,
-                    whisper_cpp_path=self.whisper_cpp_path,
-                )
+                transcription_processor = TranscriptionProcessor(self.whisper_model)
                 transcription_audio = vocals_path if vocals_path else wav_path
 
                 transcription = transcription_processor.transcribe(
@@ -263,7 +259,7 @@ class LauncherWindow(QMainWindow):
         super().__init__()
         self.vocal_remover_path = vocal_remover_path
         self.whisper_cpp_path = whisper_cpp_path
-        self.whisper_model = whisper_model or "models/ggml-large-v2.bin"
+        self.whisper_model = whisper_model or "large-v3-turbo"
         self.selected_file = None
         self.processing_thread = None
 
