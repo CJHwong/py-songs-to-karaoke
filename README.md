@@ -22,7 +22,7 @@ Songs to Karaoke is a tool that can:
 
 ## Requirements
 
-- Python 3.8 or higher
+- Python 3.11 or higher
 - FFmpeg
 - [whisper.cpp](https://github.com/ggerganov/whisper.cpp) - for speech recognition
 - [vocal-remover](https://github.com/tsurumeso/vocal-remover) - for separating vocals and instrumentals
