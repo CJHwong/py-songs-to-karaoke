@@ -9,6 +9,7 @@ import sys
 from src.audio import AudioProcessor
 from src.player import KaraokePlayer
 from src.transcription import Transcription, TranscriptionProcessor
+from src.transcription_output import transcribe_song
 from src.utils import (
     cleanup_temp_dir,
     create_project_dir,
@@ -77,6 +78,16 @@ def main() -> int:
 
     # Create temp directory
     temp_dir = create_temp_dir()
+    try:
+        return process_song(args, project_dir, base_name, temp_dir, whisper_cpp_path)
+    except OSError as error:
+        print(f"Error processing song: {error}", file=sys.stderr)
+        return 1
+    finally:
+        cleanup_temp_dir(temp_dir)
+
+
+def process_song(args, project_dir, base_name, temp_dir, whisper_cpp_path) -> int:
     print(f"Using temporary directory: {temp_dir}")
 
     # Set up the expected file paths
@@ -84,7 +95,6 @@ def main() -> int:
     instrumental_path = os.path.join(project_dir, f"{base_name}_Instruments.wav")
     vocals_path = os.path.join(project_dir, f"{base_name}_Vocals.wav")
     transcription_file = os.path.join(project_dir, f"{base_name}_transcription.json")
-    whisper_output_dir = os.path.join(project_dir, "whisper_output")
 
     # Check if all target files exist already
     if (
@@ -120,17 +130,6 @@ def main() -> int:
 
         # Process transcription
         if not args.skip_transcription:
-            # Check if whisper_output_dir exists and no valid transcription is found,
-            # if so, delete it to ensure a fresh transcription
-            if os.path.exists(whisper_output_dir) and not os.path.exists(transcription_file):
-                print(f"Removing old whisper output directory: {whisper_output_dir}")
-                try:
-                    import shutil
-
-                    shutil.rmtree(whisper_output_dir)
-                except Exception as e:
-                    print(f"Warning: Failed to remove old whisper output directory: {e}")
-
             transcription_processor = TranscriptionProcessor(
                 DEFAULT_WHISPER_SH_PATH,
                 args.whisper_model,
@@ -139,14 +138,10 @@ def main() -> int:
             transcription_audio = vocals_path if vocals_path else wav_path
             print(f"Using audio for transcription: {transcription_audio}")
 
-            # Pass the whisper_output_dir to ensure output is saved in the project folder
-            transcription = transcription_processor.transcribe(
-                transcription_audio, args.language, output_dir=whisper_output_dir
+            transcription = transcribe_song(
+                transcription_processor, transcription_audio, args.language, transcription_file
             )
-
-            if transcription:
-                transcription.save_to_file(transcription_file)
-            else:
+            if not transcription:
                 print("Error: Transcription failed")
                 return 1
         else:
@@ -166,9 +161,6 @@ def main() -> int:
     player.load_transcription(transcription)
     player.play()
     player.quit()
-
-    # Clean up temporary directory
-    cleanup_temp_dir(temp_dir)
 
     return 0
 
