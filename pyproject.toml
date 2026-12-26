@@ -58,5 +58,6 @@ skip-magic-trailing-comma = false
 testpaths = ["tests"]
 python_files = "test_*.py"
 pythonpath = [
+  ".",
   "src"
 ]
